@@ -48,6 +48,14 @@ class Dataset:
         return self.semantic_dir / "definitions.yaml"
 
     @property
+    def guidance_path(self) -> Path:
+        """Who the agent is for this data, and the rules that are this data's own."""
+        return self.semantic_dir / "guidance.md"
+
+    def guidance(self) -> str:
+        return self.guidance_path.read_text(encoding="utf-8").strip()
+
+    @property
     def questions_path(self) -> Path:
         """The evaluation set, with hand-verified answers."""
         return EVALS_DIR / self.id / "questions.yaml"

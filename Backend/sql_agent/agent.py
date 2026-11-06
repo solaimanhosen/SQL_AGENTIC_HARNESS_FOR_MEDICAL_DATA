@@ -135,7 +135,9 @@ class SqlAgent:
         self.layer = layer or load_dataset_layer(self.dataset)
         self.as_of = resolve_as_of_date(self.settings, self.db, self.dataset)
         self.max_steps = max_steps
-        self.system_prompt = build_system_prompt(self.layer, self.as_of, max_rows=self.db.max_rows)
+        self.system_prompt = build_system_prompt(
+            self.layer, self.as_of, max_rows=self.db.max_rows, guidance=self.dataset.guidance()
+        )
 
     def answer(
         self,

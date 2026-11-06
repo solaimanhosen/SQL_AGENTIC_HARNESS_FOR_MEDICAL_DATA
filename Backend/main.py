@@ -1,8 +1,9 @@
-"""Ask a question about the synthetic patient database in plain language.
+"""Ask a question about one of the synthetic datasets in plain language.
 
 Run from the Backend folder:
 
     .venv/bin/python main.py "How many diabetic patients had an ER visit?"
+    .venv/bin/python main.py --dataset um "What was the inpatient approval rate?"
     .venv/bin/python main.py --verbose "Compare ER visits for diabetic and other patients"
     .venv/bin/python main.py --json "Which age band has the most hospital visits?"
     .venv/bin/python main.py --report visits.html "Show hospital visits by month"
