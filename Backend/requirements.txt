@@ -19,6 +19,8 @@ PyYAML>=6.0,<7
 pandas>=2.0
 scipy>=1.16,<2
 SQLAlchemy>=2.0,<3
+# Reads the UM dataset's Excel files (pandas.read_excel).
+openpyxl>=3.1,<4
 
 # The HTTP service the web interface calls
 fastapi>=0.141,<1

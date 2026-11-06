@@ -1,0 +1,268 @@
+# What the UM tables mean, how they join, and which values they hold.
+#
+# Telligen's synthetic Utilization Management data for January to March 2024, loaded as
+# delivered from data/um/. The agent sees a short overview of every table in its prompt and asks
+# for the detail of a table when it needs one. Member and case manager names are blocked in
+# sql_agent/datasets/um.py and must never appear here. A test checks every table, column and
+# value named here against the real database.
+
+rules:
+  - The data covers the first quarter of 2024, 2024-01-01 to 2024-03-31. Dates are text in the
+    form 2024-03-31, so compare date(column) rather than the raw text.
+  - A case is one utilization review, with its own member id. Inpatient member ids start SYN1
+    and outpatient ones SYN2, so inpatient and outpatient cases never share a member.
+  - case_id links inpatient_services to inpatient_avoided_days, case_management and
+    readmissions.original_case_id. Join on case_id, not on member_id.
+  - Rates come from rate_tables. Inpatient rows use review_type and rate_per_day; outpatient
+    rows use service_type and rate_per_unit. Never type a rate into the SQL.
+  - Some values are missing on purpose, such as savings for 7 of the 17 denied cases. Never
+    treat a null as zero without saying so, and report how many were missing.
+  - Every table also has data_source, always 'SYNTHETIC - FOR TESTING ONLY', and
+    generated_date, when Telligen's generator ran. Neither belongs in an answer.
+  - Always say which definition was used, as several metrics here could be read more than one way.
+
+tables:
+  inpatient_services:
+    grain: One row per inpatient review case. 125 rows.
+    description: Inpatient stays reviewed for medical necessity, with requested and certified days and the review outcome.
+    primary_key: case_id
+    columns:
+      case_id: Case identifier, 1000 to 1124. Other tables refer to it.
+      member_id: Pseudonymous member identifier, one per case.
+      review_type: The level of care reviewed. Joins to rate_tables.review_type for the daily rate.
+      type_of_service: A broader grouping of review_type, such as Medical or Skilled Nursing.
+      facility_name: The facility, a synthetic name.
+      admit_date: Date of admission.
+      discharge_date: Date of discharge, or null for a cancelled case.
+      approved_end_date: The last covered night, normally the day before discharge.
+      requested_admits: Admissions requested, always 1.
+      certified_admits: Admissions certified, 1 or 0 for a cancelled case.
+      requested_days: Days of stay requested.
+      certified_days: Days of stay certified. Requested minus certified days are the denied days.
+      case_status: The review outcome.
+      primary_diagnosis_code: ICD-10 code. Joins to icd10_chapters.icd10_code.
+    enums:
+      review_type:
+        - Acute Maternity
+        - Acute Medical
+        - Acute Rehab
+        - Acute Surgical
+        - LTAC
+        - Residential Psychiatric
+        - Residential Substance Abuse
+        - Skilled
+      type_of_service:
+        - Long Term Acute
+        - Maternity
+        - Medical
+        - Psychiatric
+        - Rehabilitation
+        - Skilled Nursing
+        - Substance Abuse
+        - Surgical
+      case_status:
+        - Cancelled
+        - Complete
+        - Denied
+        - Technically Denied
+    notes:
+      - 100 cases are Complete, 13 Denied, 4 Technically Denied and 8 Cancelled.
+      - A cancelled case has no discharge date and no certified days, and its
+        approved_end_date is the admit date.
+      - The day after approved_end_date is the discharge day, which is not a covered night. A
+        stay is extended only when date(discharge_date) > date(approved_end_date, '+1 day').
+      - 19 stays were cut short at 2024-03-31, the end of the quarter, so for 16 cases the
+        certified days are more than discharge minus admit. Use certified_days for days of care.
+
+  inpatient_avoided_days:
+    grain: One row per denied inpatient case. 17 rows.
+    description: The days denied on each Denied or Technically Denied case, with the savings Telligen's system calculated.
+    primary_key: case_id
+    columns:
+      case_id: Joins to inpatient_services.case_id.
+      member_id: The member, as in inpatient_services.
+      review_type: The level of care, as in inpatient_services.
+      type_of_service: As in inpatient_services.
+      denied_days: Requested minus certified days.
+      denial_classification: Denied or Technically Denied, the case's status.
+      system_calculated_savings: Denied days times the daily rate in dollars, or null where the system did not calculate it.
+    enums:
+      denial_classification:
+        - Denied
+        - Technically Denied
+    notes:
+      - system_calculated_savings is null for 7 of the 17 cases. Savings computed from
+        rate_tables cover every case; see the inpatient_savings definition.
+
+  outpatient_services:
+    grain: One row per outpatient review case. 200 rows.
+    description: Outpatient services reviewed for medical necessity, with requested, certified and denied units.
+    primary_key: case_id
+    columns:
+      case_id: Case identifier, 5000 to 5199.
+      member_id: Pseudonymous member identifier, one per case.
+      review_type: The service reviewed. Always the same as service_type.
+      service_type: The service reviewed. Joins to rate_tables.service_type for the unit rate.
+      service_date: Date of service.
+      procedure_code: CPT or HCPCS code, stored as text.
+      requested_units: Units requested.
+      certified_units: Units certified.
+      denied_units: Units denied. Requested equals certified plus denied.
+      case_status: The review outcome.
+    enums:
+      service_type:
+        - DME
+        - Home Health Care
+        - IOP Psych
+        - Imaging
+        - PHP Substance Abuse
+        - Procedures
+      case_status:
+        - Approved
+        - Denied
+      procedure_code:
+        - "70551"
+        - "72148"
+        - "97110"
+        - G0299
+    notes:
+      - 156 cases are Approved and 44 Denied.
+      - Imaging, Procedures and DME have no rate in rate_tables, and Home Health Care appears
+        there as Home Health Care (G0299). See the outpatient_savings definition.
+
+  enrollment:
+    grain: One row per month. 3 rows.
+    description: Members covered in each month of the quarter.
+    columns:
+      year: Always 2024.
+      month: 1, 2 or 3.
+      subscriber_count: Subscribers, the policy holders.
+      total_members_with_dependents: Covered lives, subscribers and their dependents together.
+    notes:
+      - Use total_members_with_dependents as it is for covered lives. The dependents are
+        already counted, so never multiply subscribers by a factor.
+
+  rate_tables:
+    grain: One row per rate. 14 rows.
+    description: The daily inpatient and per-unit outpatient rates used to value denied care.
+    columns:
+      rate_category: Inpatient or Outpatient.
+      review_type: Set for inpatient rates. Joins to inpatient_services.review_type.
+      rate_per_day: Dollars per day, for inpatient rates.
+      service_type: Set for outpatient rates. Joins to outpatient_services.service_type.
+      rate_per_unit: Dollars per unit, for outpatient rates.
+      effective_date: When the rate took effect, 2023-01-01 for every rate.
+    enums:
+      rate_category:
+        - Inpatient
+        - Outpatient
+      review_type:
+        - Acute Maternity
+        - Acute Medical
+        - Acute Rehab
+        - Acute Surgical
+        - LTAC
+        - Residential Psychiatric
+        - Residential Substance Abuse
+        - Skilled
+      service_type:
+        - Ambulance Ground
+        - Home Health Care (G0299)
+        - IOP Psych
+        - IOP Substance Abuse
+        - PHP Psych
+        - PHP Substance Abuse
+    notes:
+      - An inpatient row leaves service_type and rate_per_unit null, and an outpatient row
+        leaves review_type and rate_per_day null. Filter on rate_category when joining.
+
+  icd10_chapters:
+    grain: One row per diagnosis code used in inpatient_services. 18 rows.
+    description: The ICD-10 chapter of each diagnosis code, for grouping cases by kind of illness.
+    primary_key: icd10_code
+    columns:
+      icd10_code: ICD-10 code. Joins to inpatient_services.primary_diagnosis_code and readmissions.original_diagnosis.
+      description: What the code means.
+      chapter_number: The ICD-10 chapter number.
+      chapter_title: The chapter's name, such as Diseases of the circulatory system.
+      category: The chapter's code range, such as I00-I99.
+    notes:
+      - Every inpatient diagnosis code has a row here, so an inner join keeps every case.
+
+  um_fees:
+    grain: One row per review category for the quarter. 2 rows.
+    description: What the utilization management reviews cost, the fees against which savings are weighed.
+    columns:
+      quarter: Always Q1.
+      year: Always 2024.
+      review_category: Inpatient or Outpatient.
+      total_reviews: Reviews done, 125 inpatient and 200 outpatient.
+      fee_per_review: Dollars per review.
+      total_fees: Dollars for the category.
+    enums:
+      review_category:
+        - Inpatient
+        - Outpatient
+
+  readmissions:
+    grain: One row per readmission after a completed inpatient stay. 7 rows.
+    description: Members admitted again after a completed stay, with the gap and whether it was within 30 days.
+    columns:
+      original_case_id: The first stay. Joins to inpatient_services.case_id.
+      readmit_case_id: The readmission's own id, 8000 and up. It is not in inpatient_services.
+      member_id: The member, as in the first stay.
+      original_admit_date: When the first stay began.
+      original_discharge_date: When the first stay ended.
+      readmit_date: When the member was admitted again.
+      days_between: Days from the first discharge to the readmission.
+      within_30_days: Yes or No.
+      original_diagnosis: The first stay's ICD-10 code.
+      diagnosis_related: Yes when the readmission was for a related diagnosis.
+      potentially_preventable: Yes when it was within 30 days and related. No for every row in this data.
+    notes:
+      - Only one readmission is within 30 days.
+
+  case_management:
+    grain: One row per inpatient case referred to case management. 31 rows.
+    description: Care management referrals from inpatient stays, with engagement, program and outcome.
+    primary_key: case_id
+    columns:
+      case_id: The inpatient case referred. Joins to inpatient_services.case_id.
+      member_id: The member, as in inpatient_services.
+      date_identified: When the member was identified for case management.
+      engaged_date: When the member engaged, or null if they did not.
+      case_closed_date: When the case closed, or null if it is still open or pending.
+      days_open: Days the case has been open, but see the note below.
+      case_status: Where the case stands.
+      program_type: The care management program.
+      intervention_type: What the case manager did.
+      outcome: Set for closed cases only.
+    enums:
+      case_status:
+        - Closed
+        - Open
+        - Pending
+        - Rejected by Member
+      program_type:
+        - Chronic Care
+        - Discharge Planning
+        - Disease Management
+        - High Risk
+        - Post-Acute Care
+      intervention_type:
+        - Care Coordination
+        - Education
+        - Home Health Setup
+        - Medication Management
+        - SNF Placement
+      outcome:
+        - Declined
+        - Improved
+        - Stable
+    notes:
+      - case_status is never Engaged. A member engaged when engaged_date is set, which is true
+        for 19 of the 31; 9 rejected case management and 3 are pending.
+      - For open and pending cases days_open was counted up to the day Telligen generated the
+        data in October 2026, giving about 900 to 1,000 days. Do not use it; compute days from
+        the dates and the as-of date instead.
+      - Case closing dates run into May 2024, after the quarter ends.

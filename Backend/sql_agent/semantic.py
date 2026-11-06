@@ -65,7 +65,8 @@ class Definition:
     name: str
     label: str
     kind: str
-    """cohort returns patient ids, filter is a WHERE predicate, expression is a value, grade_table is a banding."""
+    """cohort returns ids, filter is a WHERE predicate, expression is a value, grade_table is a banding,
+    and measure is a whole SELECT returning one figure, such as a total."""
     status: str
     """confirmed means Telligen agreed it. assumed means it still needs review."""
     summary: str

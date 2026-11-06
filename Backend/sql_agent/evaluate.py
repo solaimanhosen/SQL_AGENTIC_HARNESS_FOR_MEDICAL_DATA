@@ -456,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         return 1
-    print(f"Golden answers verified against the {dataset.label} for {len(cases)} questions.")
+    print(f"Golden answers verified against the data for {len(cases)} questions ({dataset.label}).")
     if args.dry_run:
         return 0
 

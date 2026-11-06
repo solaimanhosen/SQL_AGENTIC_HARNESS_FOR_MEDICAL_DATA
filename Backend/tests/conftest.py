@@ -55,3 +55,14 @@ def sample_db_path(tmp_path_factory):
     conn.commit()
     conn.close()
     return path
+
+
+@pytest.fixture(scope="session")
+def um_db_path(tmp_path_factory):
+    """The UM database, built from the committed package, so UM tests need no local build."""
+    from sql_agent.config import load_settings
+    from sql_agent.load_data import load_um
+
+    path = tmp_path_factory.mktemp("um") / "um.db"
+    load_um(load_settings({}).um_source_dir, path, verbose=False)
+    return path

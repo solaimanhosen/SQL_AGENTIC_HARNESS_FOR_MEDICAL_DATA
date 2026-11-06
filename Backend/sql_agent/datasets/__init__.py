@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from .base import Dataset
 from .synthea import SYNTHEA
+from .um import UM
 
-DATASETS: tuple[Dataset, ...] = (SYNTHEA,)
+DATASETS: tuple[Dataset, ...] = (SYNTHEA, UM)
 DATASET_IDS: tuple[str, ...] = tuple(dataset.id for dataset in DATASETS)
 DEFAULT_DATASET = SYNTHEA.id
 
