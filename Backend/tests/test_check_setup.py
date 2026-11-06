@@ -105,3 +105,13 @@ def test_a_refused_mail_sign_in_fails(monkeypatch, capsys):
     monkeypatch.setattr(check_setup.load_mailer().__class__, "check", refuse)
     assert check_setup.check_email(offline=False) is False
     assert "[FAIL] Email" in capsys.readouterr().out
+
+
+def test_a_missing_database_warns_when_its_dataset_is_not_the_one_in_use(tmp_path, capsys):
+    from sql_agent.datasets.um import UM
+
+    settings = load_settings({"SQL_AGENT_UM_DB_PATH": str(tmp_path / "um.db")})
+    assert check_setup.check_database(settings, UM, required=False) is True
+    assert check_setup.check_database(settings, UM) is False
+    out = capsys.readouterr().out
+    assert "[WARN] Database, um" in out and "load_data --dataset um" in out

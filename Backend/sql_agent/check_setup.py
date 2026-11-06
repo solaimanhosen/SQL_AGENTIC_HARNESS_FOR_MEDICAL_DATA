@@ -19,6 +19,7 @@ import sys
 import anthropic
 
 from .config import ENV_FILE, ConfigError, Settings, load_settings
+from .datasets import DATASETS, SYNTHEA, Dataset
 from .llm import build_chat_model
 from .mailer import MailError, load_mailer
 from .models import CATALOG
@@ -40,24 +41,27 @@ def check_python() -> bool:
     return True
 
 
-def check_database(settings: Settings) -> bool:
-    path = settings.db_path
+def check_database(settings: Settings, dataset: Dataset = SYNTHEA, *, required: bool = True) -> bool:
+    """Open the dataset's database read-only. One that is not required may be missing."""
+    path = dataset.db_path(settings)
+    label = f"Database, {dataset.id}"
     if not path.exists():
-        _report("FAIL", "Database", f"{path} not found. Build it with load_csv_to_sqlite.py")
-        return False
+        build = f"Build it with python -m sql_agent.load_data --dataset {dataset.id}"
+        _report("FAIL" if required else "WARN", label, f"{path} not found. {build}")
+        return not required
     conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
     try:
         # Internal tables such as sqlite_stat1, written by ANALYZE, are not part of the data.
         table_count = conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         ).fetchone()[0]
-        latest = conn.execute("SELECT date(MAX(start)) FROM encounters").fetchone()[0]
+        latest = conn.execute(dataset.latest_date_sql).fetchone()[0]
     except sqlite3.Error as exc:
-        _report("FAIL", "Database", f"{path.name} opened but could not be queried: {exc}")
+        _report("FAIL", label, f"{path.name} opened but could not be queried: {exc}")
         return False
     finally:
         conn.close()
-    _report("PASS", "Database", f"{path.name} opened read-only, {table_count} tables, latest encounter {latest}")
+    _report("PASS", label, f"{path.name} opened read-only, {table_count} tables, latest date {latest}")
     return True
 
 
@@ -190,7 +194,8 @@ def main(argv: list[str] | None = None) -> int:
         f"model {settings.model}, effort {settings.effort}, max_tokens {settings.max_tokens}, "
         f"as-of {settings.as_of}, refusal fallback {'on' if settings.refusal_fallback else 'off'}",
     )
-    results.append(check_database(settings))
+    # The dataset the command line uses must be built; another one may wait until it is chosen.
+    results.extend(check_database(settings, dataset, required=dataset.id == settings.dataset) for dataset in DATASETS)
     key_ok = check_api_key()
     results.append(key_ok)
 
