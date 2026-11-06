@@ -12,6 +12,9 @@ conversation grows.
 One question at a time may be answered in a conversation, since a second one asked before
 the first finishes could not see its answer. Which conversations are busy is kept in
 memory, because a run does not survive a restart either.
+
+Each conversation belongs to the dataset it was started on. Only the active dataset's
+conversations are listed or opened; the others are kept, untouched, until it is active again.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from pathlib import Path
 
 from .agent import MAX_HISTORY_TURNS, Turn
 from .appdb import SCHEMA, SCHEMA_VERSION, AppDatabase, NewerSchema  # noqa: F401  (re-exported)
+from .datasets import DEFAULT_DATASET
 
 DEFAULT_MAX_CONVERSATIONS = 1_000
 TITLE_CHARS = 60
@@ -40,6 +44,15 @@ class ConversationBusy(RuntimeError):
     """The conversation is still answering an earlier question."""
 
 
+class ConversationInOtherDataset(LookupError):
+    """The owner's own conversation, from a dataset that is not the one asked for. It is kept."""
+
+    def __init__(self, conversation_id: str, dataset: str) -> None:
+        super().__init__(conversation_id)
+        self.conversation_id = conversation_id
+        self.dataset = dataset
+
+
 @dataclass(frozen=True)
 class ConversationSummary:
     id: str
@@ -50,6 +63,7 @@ class ConversationSummary:
     pinned_at: str | None = None
     last_model: str | None = None
     last_effort: str | None = None
+    dataset: str = DEFAULT_DATASET
 
 
 @dataclass(frozen=True)
@@ -76,12 +90,13 @@ def title_from(question: str) -> str:
 
 
 class ConversationStore:
-    """Thread-safe and bounded per owner: each owner's least recently used conversation goes first.
+    """Thread-safe and bounded per owner and dataset: the least recently used conversation goes first.
 
-    Every method that finds a conversation takes its `owner`, a user id. Another owner's
-    conversation is reported as unknown, exactly like one that does not exist, so its
-    existence is not revealed. `owner=None` means conversations from before accounts, which
-    have none.
+    Every method that finds a conversation takes its `owner`, a user id, and its `dataset`.
+    Another owner's conversation is reported as unknown, exactly like one that does not exist,
+    so its existence is not revealed. The owner's own conversation from another dataset raises
+    ConversationInOtherDataset and is left as it is. `owner=None` means conversations from
+    before accounts, which have none.
     """
 
     def __init__(
@@ -104,26 +119,28 @@ class ConversationStore:
     def schema_version(self) -> int:
         return self.database.schema_version()
 
-    def begin(self, conversation_id: str | None, *, owner: str | None = None) -> tuple[str, tuple[Turn, ...], int]:
+    def begin(
+        self, conversation_id: str | None, *, owner: str | None = None, dataset: str = DEFAULT_DATASET
+    ) -> tuple[str, tuple[Turn, ...], int]:
         """Claim a conversation for one question. Returns its id, its turns and the turn number.
 
-        With no id, a new conversation is started for `owner`. Every call must be matched by
-        `finish`.
+        With no id, a new conversation is started for `owner` on `dataset`, which it keeps for
+        good. Every call must be matched by `finish`.
         """
         with self._lock:
             now = self._now()
             if conversation_id is None:
                 conversation_id = secrets.token_hex(16)
                 self._db.execute(
-                    "INSERT INTO conversations (id, owner, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                    (conversation_id, owner, now, now),
+                    "INSERT INTO conversations (id, owner, dataset, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (conversation_id, owner, dataset, now, now),
                 )
-            row = self._row(conversation_id, owner)
+            row = self._row(conversation_id, owner, dataset)
             if conversation_id in self._busy:
                 raise ConversationBusy(conversation_id)
             self._busy.add(conversation_id)
             self._db.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
-            self._evict(owner)
+            self._evict(owner, dataset)
             recent = self._db.execute(
                 "SELECT question, context_answer, context_sql_json FROM turns"
                 " WHERE conversation_id = ? ORDER BY turn DESC LIMIT ?",
@@ -236,16 +253,27 @@ class ConversationStore:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def list(self, *, owner: str | None = None) -> list[ConversationSummary]:
-        """The owner's conversations with at least one answer, most recently used first."""
+    def counts_by_dataset(self) -> dict[str, int]:
+        """Across everyone: conversations with at least one answer, per dataset."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM conversations WHERE owner IS ? AND turn_count > 0 ORDER BY updated_at DESC",
-                (owner,),
+                "SELECT dataset, COUNT(*) AS conversations FROM conversations WHERE turn_count > 0 GROUP BY dataset"
+            ).fetchall()
+            return {row["dataset"]: row["conversations"] for row in rows}
+
+    def list(self, *, owner: str | None = None, dataset: str = DEFAULT_DATASET) -> list[ConversationSummary]:
+        """The owner's conversations on the dataset with at least one answer, most recently used first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM conversations WHERE owner IS ? AND dataset = ? AND turn_count > 0"
+                " ORDER BY updated_at DESC",
+                (owner, dataset),
             ).fetchall()
             return [_summary(row) for row in rows]
 
-    def search(self, text: str, *, owner: str | None = None) -> list[ConversationSummary]:
+    def search(
+        self, text: str, *, owner: str | None = None, dataset: str = DEFAULT_DATASET
+    ) -> list[ConversationSummary]:
         """Conversations whose title or any question contains the text, most recently used first.
 
         Matching ignores case for English letters. The text is matched literally: % and _ are
@@ -253,21 +281,23 @@ class ConversationStore:
         """
         words = " ".join(text.split())[:MAX_SEARCH_CHARS]
         if not words:
-            return self.list(owner=owner)
+            return self.list(owner=owner, dataset=dataset)
         pattern = "%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM conversations c WHERE c.owner IS :owner AND c.turn_count > 0"
+                "SELECT * FROM conversations c WHERE c.owner IS :owner AND c.dataset = :dataset AND c.turn_count > 0"
                 " AND (c.title LIKE :p ESCAPE '\\'"
                 " OR EXISTS (SELECT 1 FROM turns t WHERE t.conversation_id = c.id AND t.question LIKE :p ESCAPE '\\'))"
                 " ORDER BY c.updated_at DESC LIMIT :limit",
-                {"p": pattern, "limit": SEARCH_LIMIT, "owner": owner},
+                {"p": pattern, "limit": SEARCH_LIMIT, "owner": owner, "dataset": dataset},
             ).fetchall()
             return [_summary(row) for row in rows]
 
-    def get(self, conversation_id: str, *, owner: str | None = None) -> StoredConversation:
+    def get(
+        self, conversation_id: str, *, owner: str | None = None, dataset: str = DEFAULT_DATASET
+    ) -> StoredConversation:
         with self._lock:
-            row = self._row(conversation_id, owner)
+            row = self._row(conversation_id, owner, dataset)
             turns = self._db.execute(
                 "SELECT turn, question, created_at, answer_json, steps_json FROM turns"
                 " WHERE conversation_id = ? ORDER BY turn",
@@ -288,19 +318,23 @@ class ConversationStore:
                 ),
             )
 
-    def rename(self, conversation_id: str, title: str, *, owner: str | None = None) -> ConversationSummary:
+    def rename(
+        self, conversation_id: str, title: str, *, owner: str | None = None, dataset: str = DEFAULT_DATASET
+    ) -> ConversationSummary:
         title = " ".join(title.split())[:MAX_TITLE_CHARS]
         if not title:
             raise ValueError("A title cannot be empty.")
         with self._lock:
-            self._row(conversation_id, owner)
+            self._row(conversation_id, owner, dataset)
             self._db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
-            return _summary(self._row(conversation_id, owner))
+            return _summary(self._row(conversation_id, owner, dataset))
 
-    def pin(self, conversation_id: str, pinned: bool, *, owner: str | None = None) -> ConversationSummary:
+    def pin(
+        self, conversation_id: str, pinned: bool, *, owner: str | None = None, dataset: str = DEFAULT_DATASET
+    ) -> ConversationSummary:
         """Pin or unpin. Pinning again keeps the original time; neither counts as use."""
         with self._lock:
-            self._row(conversation_id, owner)
+            self._row(conversation_id, owner, dataset)
             if pinned:
                 self._db.execute(
                     "UPDATE conversations SET pinned_at = COALESCE(pinned_at, ?) WHERE id = ?",
@@ -308,12 +342,12 @@ class ConversationStore:
                 )
             else:
                 self._db.execute("UPDATE conversations SET pinned_at = NULL WHERE id = ?", (conversation_id,))
-            return _summary(self._row(conversation_id, owner))
+            return _summary(self._row(conversation_id, owner, dataset))
 
-    def delete(self, conversation_id: str, *, owner: str | None = None) -> None:
+    def delete(self, conversation_id: str, *, owner: str | None = None, dataset: str = DEFAULT_DATASET) -> None:
         """Remove the conversation and its turns. One that is answering cannot be removed."""
         with self._lock:
-            self._row(conversation_id, owner)
+            self._row(conversation_id, owner, dataset)
             if conversation_id in self._busy:
                 raise ConversationBusy(conversation_id)
             self._db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
@@ -330,13 +364,15 @@ class ConversationStore:
         with self._lock:
             return self._db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
 
-    def _row(self, conversation_id: str, owner: str | None) -> sqlite3.Row:
+    def _row(self, conversation_id: str, owner: str | None, dataset: str) -> sqlite3.Row:
         # Someone else's conversation is reported exactly like one that does not exist.
         row = self._db.execute(
             "SELECT * FROM conversations WHERE id = ? AND owner IS ?", (conversation_id, owner)
         ).fetchone()
         if row is None:
             raise UnknownConversation(conversation_id)
+        if row["dataset"] != dataset:
+            raise ConversationInOtherDataset(conversation_id, row["dataset"])
         return row
 
     def _now(self) -> str:
@@ -344,15 +380,22 @@ class ConversationStore:
         self._clock = max(datetime.now(timezone.utc), self._clock + timedelta(microseconds=1))
         return self._clock.isoformat(timespec="microseconds")
 
-    def _evict(self, owner: str | None) -> None:
-        """Keep each owner within the cap, so nobody's conversations push out anyone else's."""
-        count = self._db.execute("SELECT COUNT(*) FROM conversations WHERE owner IS ?", (owner,)).fetchone()[0]
+    def _evict(self, owner: str | None, dataset: str) -> None:
+        """Keep each owner within the cap on each dataset.
+
+        Nobody's conversations push out anyone else's, and use of one dataset never removes
+        the conversations hidden while another is active.
+        """
+        count = self._db.execute(
+            "SELECT COUNT(*) FROM conversations WHERE owner IS ? AND dataset = ?", (owner, dataset)
+        ).fetchone()[0]
         excess = count - self.max_conversations
         if excess <= 0:
             return
         # Unpinned conversations go first, least recently used first; pinned ones only after.
         for (conversation_id,) in self._db.execute(
-            "SELECT id FROM conversations WHERE owner IS ? ORDER BY pinned_at IS NOT NULL, updated_at", (owner,)
+            "SELECT id FROM conversations WHERE owner IS ? AND dataset = ? ORDER BY pinned_at IS NOT NULL, updated_at",
+            (owner, dataset),
         ).fetchall():
             if excess <= 0:
                 break
@@ -371,4 +414,5 @@ def _summary(row: sqlite3.Row) -> ConversationSummary:
         pinned_at=row["pinned_at"],
         last_model=row["last_model"],
         last_effort=row["last_effort"],
+        dataset=row["dataset"],
     )
