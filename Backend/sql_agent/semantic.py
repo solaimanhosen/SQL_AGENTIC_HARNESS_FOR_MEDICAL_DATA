@@ -1,8 +1,9 @@
 """The semantic layer: what the tables mean and how the shared terms are defined.
 
-Two YAML files hold the content. `semantic/schema_catalog.yaml` describes tables, columns,
-join keys and allowed values. `semantic/definitions.yaml` encodes the terms people ask
-about, such as which codes count as diabetes and what an emergency visit is.
+Two YAML files per dataset hold the content. `semantic/<dataset>/schema_catalog.yaml`
+describes tables, columns, join keys and allowed values. `semantic/<dataset>/definitions.yaml`
+encodes the terms people ask about, such as which codes count as diabetes and what an
+emergency visit is.
 
 Both are rendered into text for the agent's prompt, and both are checked against the real
 database. A definition whose numbers stop matching the data fails the test suite instead of
@@ -22,8 +23,8 @@ from .config import Settings
 from .db import ReadOnlyDatabase
 
 SEMANTIC_DIR = Path(__file__).parent / "semantic"
-CATALOG_PATH = SEMANTIC_DIR / "schema_catalog.yaml"
-DEFINITIONS_PATH = SEMANTIC_DIR / "definitions.yaml"
+CATALOG_PATH = SEMANTIC_DIR / "synthea" / "schema_catalog.yaml"
+DEFINITIONS_PATH = SEMANTIC_DIR / "synthea" / "definitions.yaml"
 
 
 @dataclass(frozen=True)

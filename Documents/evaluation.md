@@ -13,7 +13,7 @@ cd Backend
 
 ## How a question is scored
 
-Every question lives in `Backend/evals/questions.yaml` with the SQL that produces the right
+Every question lives in `Backend/evals/synthea/questions.yaml` with the SQL that produces the right
 answer. The harness runs that SQL before asking the agent anything. If the data changes and
 an answer moves, the run stops with an error rather than scoring the agent against a stale
 expectation. That check is also part of the test suite, so it runs without spending money.
@@ -159,7 +159,7 @@ reasonable definitions give different answers.
 
 ## Adding a question
 
-Add an entry to `Backend/evals/questions.yaml` with an id, a category, the question, the
+Add an entry to `Backend/evals/synthea/questions.yaml` with an id, a category, the question, the
 SQL that answers it and the value that SQL returns today. Then add the checks that matter.
 Run `--dry-run` first to confirm the golden SQL and its recorded value agree with the data.
 

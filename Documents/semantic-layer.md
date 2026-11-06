@@ -5,7 +5,8 @@ visit" are defined once, in files the whole team can read and review, and every 
 which definition it used. This document explains what is in those files and how to add to
 them.
 
-Two files hold the content, both under `Backend/sql_agent/semantic/`:
+Two files hold each dataset's content, in its own folder under `Backend/sql_agent/semantic/`,
+such as `semantic/synthea/`:
 
 | File | Holds |
 |---|---|

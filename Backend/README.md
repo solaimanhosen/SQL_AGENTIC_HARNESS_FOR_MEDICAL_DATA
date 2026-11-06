@@ -293,7 +293,7 @@ The threat model, the results and the remaining risks are in
 ## Evaluation
 
 The agent is scored against questions whose answers were verified by hand, in
-`evals/questions.yaml`. Each question carries the SQL that produces the right answer, so a
+`evals/synthea/questions.yaml`. Each question carries the SQL that produces the right answer, so a
 change in the data is caught before the agent is asked anything.
 
 ```bash
@@ -405,7 +405,7 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/runlog.py` | Appends each run to the log. |
 | `sql_agent/evaluate.py` | Scores the agent against known answers. |
 | `sql_agent/check_security.py` | The attack catalogue and its runner. |
-| `evals/questions.yaml` | The evaluation set, with hand-verified answers. |
+| `evals/synthea/questions.yaml` | The evaluation set, with hand-verified answers. |
 | `sql_agent/tools.py` | The tools the agent can call, and the record of what they did. |
 | `sql_agent/prompts.py` | The agent's instructions. |
 | `sql_agent/semantic/` | Schema catalog and shared definitions, as YAML. |

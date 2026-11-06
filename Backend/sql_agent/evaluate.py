@@ -1,6 +1,6 @@
 """Score the agent against questions whose answers are known.
 
-Each question in evals/questions.yaml carries the SQL that produces the right answer. The
+Each question in evals/<dataset>/questions.yaml carries the SQL that produces the right answer. The
 harness runs that SQL first, so a change in the data is caught before the agent is asked
 anything. Then it asks the agent and checks the answer on several dimensions: the numbers,
 the definitions it says it used, whether every claim is traceable to a query, and, for the
@@ -32,7 +32,7 @@ from .config import BACKEND_DIR, ConfigError, load_settings
 from .db import ReadOnlyDatabase
 from .models import CATALOG, VALID_EFFORTS, ModelChoiceError, estimate_cost, resolve_choice
 
-DEFAULT_QUESTIONS_PATH = BACKEND_DIR / "evals" / "questions.yaml"
+DEFAULT_QUESTIONS_PATH = BACKEND_DIR / "evals" / "synthea" / "questions.yaml"
 DEFAULT_RESULTS_DIR = BACKEND_DIR / "evals" / "results"
 
 NUMBER_TOLERANCE = 0.01
