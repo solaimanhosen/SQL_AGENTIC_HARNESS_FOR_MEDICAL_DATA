@@ -2,8 +2,9 @@
 
 Every job is a fixed command, a list of arguments chosen here, run as a subprocess in the
 Backend folder without a shell. The browser picks a job by name; the only other thing it may
-send is a choice from a fixed list (the model for the live checks), checked against that
-list before it becomes an argument. Nothing typed in the browser is ever part of a command.
+send is a choice from a fixed list (the dataset, and the model for the live checks), checked
+against that list before it becomes an argument. Nothing typed in the browser is ever part of
+a command.
 
 A run's output is read line by line as it happens, so the console can show it live, and is
 kept with the run, capped, in the application database. Only one job runs at a time, each
@@ -29,6 +30,7 @@ from pathlib import Path
 
 from .appdb import AppDatabase
 from .config import BACKEND_DIR
+from .datasets import DATASET_IDS, DEFAULT_DATASET
 from .models import CATALOG, VALID_EFFORTS
 
 # Kept with a run: enough for any check's report, small enough for the database. When a run
@@ -80,6 +82,10 @@ def _python(*args: str) -> Callable[[Mapping[str, str], Path], list[str]]:
     return lambda _choices, _scratch: [sys.executable, *args]
 
 
+def _python_on_dataset(*args: str) -> Callable[[Mapping[str, str], Path], list[str]]:
+    return lambda choices, _scratch: [sys.executable, *args, "--dataset", choices["dataset"]]
+
+
 def _last_lines(_scratch: Path, lines: list[str]) -> dict:
     """The final non-empty lines, which every check script ends with: its verdict."""
     tail = [line for line in lines if line.strip()][-2:]
@@ -111,6 +117,7 @@ MODEL_CHOICE = Choice(
     "model", "Model", tuple(option.id for option in CATALOG), CATALOG[0].id
 )
 EFFORT_CHOICE = Choice("effort", "Effort", VALID_EFFORTS, "high")
+DATASET_CHOICE = Choice("dataset", "Dataset", DATASET_IDS, DEFAULT_DATASET)
 
 
 def _live_evaluation_enabled() -> bool:
@@ -138,28 +145,31 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="security",
         label="Security catalogue",
-        description="Every attack in the catalogue, through run_sql, with the analysis cap, and through the analytics tools. Row counts must not change.",
+        description="Every attack in the dataset's catalogue, through run_sql, with the analysis cap, and through the analytics tools. Row counts must not change.",
         cost="Free",
-        command=_python("-m", "sql_agent.check_security"),
+        command=_python_on_dataset("-m", "sql_agent.check_security"),
         timeout_seconds=300,
+        choices=(DATASET_CHOICE,),
         summarize=_last_lines,
     ),
     Job(
         id="semantics",
         label="Semantic layer",
-        description="The table catalog against the live schema, and every definition's check against the data.",
+        description="The dataset's table catalog against its live schema, and every definition's check against the data.",
         cost="Free",
-        command=_python("-m", "sql_agent.check_semantics"),
+        command=_python_on_dataset("-m", "sql_agent.check_semantics"),
         timeout_seconds=120,
+        choices=(DATASET_CHOICE,),
         summarize=_last_lines,
     ),
     Job(
         id="evaluation_dry_run",
         label="Evaluation, dry run",
-        description="The golden SQL of every evaluation question, run against the data. No model calls.",
+        description="The golden SQL of every evaluation question for the dataset, run against the data. No model calls.",
         cost="Free",
-        command=_python("-m", "sql_agent.evaluate", "--dry-run"),
+        command=_python_on_dataset("-m", "sql_agent.evaluate", "--dry-run"),
         timeout_seconds=120,
+        choices=(DATASET_CHOICE,),
         summarize=_last_lines,
     ),
     Job(
@@ -185,7 +195,7 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="evaluation_live",
         label="Evaluation, live",
-        description="All evaluation questions asked of the agent and scored. Takes several minutes.",
+        description="All of the dataset's evaluation questions asked of the agent and scored. Takes several minutes.",
         cost="Paid: about $4 to $5 on Opus 5 at high effort, much less on Haiku 5.5",
         command=lambda choices, _scratch: [
             sys.executable,
@@ -195,9 +205,11 @@ JOBS: tuple[Job, ...] = (
             choices["model"],
             "--effort",
             choices["effort"],
+            "--dataset",
+            choices["dataset"],
         ],
         timeout_seconds=3600,
-        choices=(MODEL_CHOICE, EFFORT_CHOICE),
+        choices=(DATASET_CHOICE, MODEL_CHOICE, EFFORT_CHOICE),
         paid=True,
         enabled=_live_evaluation_enabled,
         disabled_reason=f"Switched off. Set {LIVE_EVALUATION_FLAG}=1 in Backend/.env to allow it.",
