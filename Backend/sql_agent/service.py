@@ -5,6 +5,10 @@ answer except what the interface must not work out for itself: each definition's
 confirmation status and the dates of the time window come from our own records, never from
 the model's prose.
 
+It answers from one dataset at a time, the one an admin made active (sql_agent/datasets/),
+with an agent for each dataset. A conversation belongs to the dataset it was started on, and
+only the active dataset's conversations are listed, opened or continued.
+
 Run it from the Backend folder:
 
     .venv/bin/python -m sql_agent.serve
@@ -26,7 +30,7 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -44,11 +48,13 @@ from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .account_routes import InvalidCredentials, account_router
-from .admin_routes import SelfChange, admin_router
+from .admin_routes import DatasetError, SelfChange, admin_router
 from .accounts import AccountError, AccountStore, User
 from .agent import AgentError, AgentResult, SqlAgent, Turn, describe_failure
 from .appdb import AppDatabase
 from .auth import CSRF_HEADER, CsrfGuard, NotAllowed, NotSignedIn, Sessions, SignInThrottle, Throttled
+from .config import Settings, load_settings
+from .datasets import SYNTHEA, ActiveDataset, Dataset, find_dataset
 from .google_login import GoogleConfig, TokenExchange, exchange_code, load_google_config
 from .jobs import JobError, JobRunner
 from .passwords import PasswordRejected
@@ -57,6 +63,7 @@ from .conversations import (
     MAX_SEARCH_CHARS,
     MAX_TITLE_CHARS,
     ConversationBusy,
+    ConversationInOtherDataset,
     ConversationStore,
     ConversationSummary,
     UnknownConversation,
@@ -122,6 +129,19 @@ class HealthOut(BaseModel):
     tables: int
     model: str
     as_of: date
+    dataset: str = SYNTHEA.id
+    """The dataset questions are answered from."""
+    dataset_label: str = SYNTHEA.label
+
+
+class DatasetOut(BaseModel):
+    """The dataset questions are answered from now, as the chat page introduces it."""
+
+    id: str
+    label: str
+    description: str
+    examples: list[str]
+    as_of: date
 
 
 class ColumnOut(BaseModel):
@@ -156,6 +176,8 @@ class ConversationOut(BaseModel):
     last_model: str | None = None
     """The model of its latest answer, so a reopened conversation continues with it."""
     last_effort: str | None = None
+    dataset: str = SYNTHEA.id
+    """The dataset it was started on, which it keeps."""
 
 
 class StoredTurnOut(BaseModel):
@@ -220,6 +242,8 @@ JOB_ERROR_STATUS = {
     "invalid_choice": 422,
 }
 
+DATASET_ERROR_STATUS = {"unknown_dataset": 404, "questions_running": 409, "dataset_unavailable": 409}
+
 ACCOUNT_ERROR_STATUS = {
     "already_verified": 409,
     "email_off": 503,
@@ -236,6 +260,7 @@ def create_app(
     agent: SqlAgent | None = None,
     conversations: ConversationStore | None = None,
     *,
+    agents: Mapping[str, SqlAgent] | None = None,
     limits: SpendingLimits | None = None,
     accounts: AccountStore | None = None,
     google: GoogleConfig | None | object = FROM_ENVIRONMENT,
@@ -245,22 +270,31 @@ def create_app(
     email_throttle: SignInThrottle | None = None,
     jobs: JobRunner | None = None,
 ) -> FastAPI:
-    """Build the service around one agent, which is safe to share between requests.
+    """Build the service around an agent per dataset, each safe to share between requests.
 
-    Each call to `answer` builds its own tools and graph, and the database opens a fresh
-    read-only connection per query, so concurrent questions do not share state. Every
-    endpoint except health and signing in needs an account's session (see auth.py).
+    `agent` is the agent for its own dataset, and `agents` gives one per dataset id. A dataset
+    with none gets a SqlAgent the first time it is used. The active dataset's agent is built
+    now, so a missing database stops the service from starting. Each call to `answer` builds
+    its own tools and graph, and the database opens a fresh read-only connection per query, so
+    concurrent questions do not share state. Every endpoint except health and signing in needs
+    an account's session (see auth.py).
     """
-    agent = agent or SqlAgent()
+    given = dict(agents or {})
+    if agent is not None:
+        given.setdefault(_dataset_of(agent).id, agent)
+    settings = next(iter(given.values())).settings if given else load_settings()
     if conversations is None:
-        conversations = ConversationStore(database=AppDatabase(agent.settings.conversations_path))
+        conversations = ConversationStore(database=AppDatabase(settings.conversations_path))
+    pool = Agents(settings, given)
+    active = ActiveDataset(conversations.database, default=settings.dataset)
+    pool.get(active.get())
     accounts = AccountStore(conversations.database) if accounts is None else accounts
     if google is FROM_ENVIRONMENT:
-        google = load_google_config(agent.settings.public_url)
+        google = load_google_config(settings.public_url)
     if mailer is FROM_ENVIRONMENT:
         mailer = load_mailer()
     sessions = Sessions(accounts)
-    limits = SpendingLimits.from_settings(agent.settings) if limits is None else limits
+    limits = SpendingLimits.from_settings(settings) if limits is None else limits
     jobs = JobRunner(conversations.database) if jobs is None else jobs
     # Streaming runs outlive their connection, so they are held here until they finish.
     background: set[asyncio.Task] = set()
@@ -274,21 +308,26 @@ def create_app(
     # Added innermost first: the request log wraps everything, so refusals are logged too.
     # Starlette's limit counts the bytes of a body that does not declare its length, and
     # the check outside it refuses a declared oversized body with the usual error shape.
-    app.add_middleware(CsrfGuard, allowed_origins=agent.settings.cors_origins)
+    app.add_middleware(CsrfGuard, allowed_origins=settings.cors_origins)
     app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)
     app.add_middleware(DeclaredLengthLimit, max_body_size=MAX_BODY_BYTES)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(agent.settings.cors_origins),
+        allow_origins=list(settings.cors_origins),
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Content-Type", CSRF_HEADER],
         allow_credentials=True,
     )
-    if agent.settings.request_log_path is not None:
-        app.add_middleware(RequestLogMiddleware, path=agent.settings.request_log_path)
+    if settings.request_log_path is not None:
+        app.add_middleware(RequestLogMiddleware, path=settings.request_log_path)
 
     signed_in = Depends(sessions.current)
     protected = APIRouter(dependencies=[signed_in])
+
+    def in_use() -> tuple[Dataset, SqlAgent]:
+        """The active dataset, read afresh for each request, and its agent."""
+        dataset = active.get()
+        return dataset, pool.get(dataset)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -367,12 +406,28 @@ def create_app(
     async def unknown_conversation(_: Request, exc: UnknownConversation) -> JSONResponse:
         return _error(404, "unknown_conversation", "This conversation was deleted or never existed. Start a new one.")
 
+    @app.exception_handler(ConversationInOtherDataset)
+    async def other_dataset(_: Request, exc: ConversationInOtherDataset) -> JSONResponse:
+        found = find_dataset(exc.dataset)
+        label = found.label if found else exc.dataset
+        return _error(
+            409,
+            "inactive_dataset",
+            f"This conversation uses {label}, which is not the data in use now. It is kept, and comes "
+            f"back when an admin switches to {label} again.",
+        )
+
+    @app.exception_handler(DatasetError)
+    async def dataset_error(_: Request, exc: DatasetError) -> JSONResponse:
+        return _error(DATASET_ERROR_STATUS.get(exc.kind, 422), exc.kind, exc.message)
+
     @app.exception_handler(ConversationBusy)
     async def busy_conversation(_: Request, exc: ConversationBusy) -> JSONResponse:
         return _error(409, "busy", "This conversation is still answering the previous question.")
 
     @app.get("/api/health")
     def health() -> HealthOut:
+        dataset, agent = in_use()
         try:
             tables = len(agent.db.table_names())
         except Exception:
@@ -381,13 +436,26 @@ def create_app(
             status="ok" if tables else "degraded",
             database=bool(tables),
             tables=tables,
-            model=agent.settings.model,
+            model=settings.model,
+            as_of=agent.as_of,
+            dataset=dataset.id,
+            dataset_label=dataset.label,
+        )
+
+    @protected.get("/api/dataset")
+    def dataset_in_use() -> DatasetOut:
+        dataset, agent = in_use()
+        return DatasetOut(
+            id=dataset.id,
+            label=dataset.label,
+            description=dataset.description,
+            examples=list(dataset.examples),
             as_of=agent.as_of,
         )
 
     @protected.get("/api/schema")
     def schema() -> list[TableOut]:
-        return schema_payload(agent)
+        return schema_payload(in_use()[1])
 
     @protected.get("/api/usage")
     def usage() -> UsageOut:
@@ -395,23 +463,28 @@ def create_app(
 
     @protected.get("/api/definitions")
     def definitions() -> list[DefinitionOut]:
-        return [definition_payload(agent.layer, name) for name in agent.layer.definitions]
+        layer = in_use()[1].layer
+        return [definition_payload(layer, name) for name in layer.definitions]
 
     @protected.get("/api/conversations")
     def list_conversations(
         q: str | None = Query(default=None, max_length=MAX_SEARCH_CHARS, description="Text to look for in titles and questions."),
         user: User = signed_in,
     ) -> list[ConversationOut]:
-        """Your conversations with at least one answer, most recently used first.
+        """Your conversations on the active dataset with at least one answer, most recently used first.
 
         With `q`, only those whose title or any question contains it, at most 50.
         """
-        found = conversations.search(q, owner=user.id) if q and q.strip() else conversations.list(owner=user.id)
+        dataset = active.get().id
+        if q and q.strip():
+            found = conversations.search(q, owner=user.id, dataset=dataset)
+        else:
+            found = conversations.list(owner=user.id, dataset=dataset)
         return [_conversation_out(summary) for summary in found]
 
     @protected.get("/api/conversations/{conversation_id}")
     def get_conversation(conversation_id: str = ConversationId, user: User = signed_in) -> ConversationDetailOut:
-        stored = conversations.get(conversation_id, owner=user.id)
+        stored = conversations.get(conversation_id, owner=user.id, dataset=active.get().id)
         return ConversationDetailOut(
             **_conversation_out(stored.summary).model_dump(),
             busy=stored.busy,
@@ -431,7 +504,7 @@ def create_app(
     )
     def report(conversation_id: str = ConversationId, turn: int = Path(ge=1), user: User = signed_in) -> Response:
         """One stored answer as an HTML file that opens with no network."""
-        stored = conversations.get(conversation_id, owner=user.id)
+        stored = conversations.get(conversation_id, owner=user.id, dataset=active.get().id)
         found = next((item for item in stored.turns if item.turn == turn and item.answer is not None), None)
         if found is None:
             return _error(404, "unknown_turn", f"This conversation has no answered question {turn}.")
@@ -457,21 +530,22 @@ def create_app(
     ) -> ConversationOut:
         """Rename, pin or unpin. Neither counts as using the conversation."""
         summary = None
+        dataset = active.get().id
         if request.title is not None:
-            summary = conversations.rename(conversation_id, request.title, owner=user.id)
+            summary = conversations.rename(conversation_id, request.title, owner=user.id, dataset=dataset)
         if request.pinned is not None:
-            summary = conversations.pin(conversation_id, request.pinned, owner=user.id)
+            summary = conversations.pin(conversation_id, request.pinned, owner=user.id, dataset=dataset)
         return _conversation_out(summary)
 
     @protected.delete("/api/conversations/{conversation_id}", status_code=204)
     def delete_conversation(conversation_id: str = ConversationId, user: User = signed_in) -> Response:
-        conversations.delete(conversation_id, owner=user.id)
+        conversations.delete(conversation_id, owner=user.id, dataset=active.get().id)
         return Response(status_code=204)
 
     @protected.get("/api/models")
     def models(user: User = signed_in) -> ModelsOut:
         """The models you may pick, in the order to offer them, and where a new chat starts."""
-        default_model, default_effort = _defaults(agent, user)
+        default_model, default_effort = _defaults(settings, user)
         return ModelsOut(
             default_model=default_model,
             default_effort=default_effort,
@@ -483,7 +557,7 @@ def create_app(
                     input_price=option.input_price,
                     output_price=option.output_price,
                     efforts=list(option.efforts),
-                    default_effort=agent.settings.effort if option.id == agent.settings.model else option.default_effort,
+                    default_effort=settings.effort if option.id == settings.model else option.default_effort,
                     evaluated=option.evaluated,
                 )
                 for option in available_models(admin=user.is_admin)
@@ -493,7 +567,7 @@ def create_app(
     @protected.post("/api/conversations/{conversation_id}/stop", status_code=202)
     def stop_question(conversation_id: str = ConversationId, user: User = signed_in) -> dict:
         """Stop the question this conversation is answering. Nothing is saved for it."""
-        conversations.get(conversation_id, owner=user.id)  # someone else's is unknown here
+        conversations.get(conversation_id, owner=user.id, dataset=active.get().id)  # someone else's is unknown here
         claim = running.get(conversation_id)
         if claim is None:
             return _error(409, "not_running", "This conversation is not answering a question.")
@@ -502,8 +576,9 @@ def create_app(
 
     @protected.post("/api/ask")
     async def ask(request: AskRequest, user: User = signed_in) -> AnswerOut:
-        choice = _choose(agent, request, user)
-        claim = _claim(conversations, limits, request.conversation_id, user)
+        choice = _choose(settings, request, user)
+        dataset, agent = in_use()
+        claim = _claim(conversations, limits, request.conversation_id, user, dataset.id)
         running[claim.conversation_id] = claim
         try:
             return await _run(agent, conversations, limits, claim, request.question, choice=choice)
@@ -519,12 +594,14 @@ def create_app(
         # Claim the conversation and start the run before the stream starts, so an unknown
         # or busy conversation is an ordinary error response, and a reader that never
         # arrives cannot leave the conversation claimed. The model choice is checked first.
-        choice = _choose(agent, request, user)
-        claim = _claim(conversations, limits, request.conversation_id, user)
+        # The run keeps the agent of the dataset it claimed the conversation on.
+        choice = _choose(settings, request, user)
+        dataset, agent = in_use()
+        claim = _claim(conversations, limits, request.conversation_id, user, dataset.id)
         running[claim.conversation_id] = claim
         events = _start(agent, conversations, limits, claim, request.question, background, choice, running)
         return StreamingResponse(
-            _relay(events, claim.conversation_id, claim.turn),
+            _relay(events, claim.conversation_id, claim.turn, claim.dataset),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -534,7 +611,7 @@ def create_app(
         account_router(
             accounts=accounts,
             sessions=sessions,
-            settings=agent.settings,
+            settings=settings,
             google=google,
             token_exchange=token_exchange,
             throttle=throttle or SignInThrottle(),
@@ -551,7 +628,8 @@ def create_app(
     )
     app.include_router(
         admin_router(
-            agent=agent,
+            agents=pool,
+            active=active,
             accounts=accounts,
             conversations=conversations,
             limits=limits,
@@ -564,7 +642,34 @@ def create_app(
     app.state.accounts = accounts
     app.state.conversations = conversations
     app.state.jobs = jobs
+    app.state.active_dataset = active
+    app.state.agents = pool
     return app
+
+
+def _dataset_of(agent: SqlAgent) -> Dataset:
+    """The agent's dataset. One from before datasets, such as a test's stand-in, answers from Synthea."""
+    return getattr(agent, "dataset", None) or SYNTHEA
+
+
+class Agents:
+    """One agent per dataset, built the first time its dataset is used.
+
+    Building an agent opens its database to find the as-of date, so a dataset whose database
+    is missing fails here, naming the database it looked for.
+    """
+
+    def __init__(self, settings: Settings, given: Mapping[str, SqlAgent] | None = None) -> None:
+        self.settings = settings
+        self._agents: dict[str, SqlAgent] = dict(given or {})
+        self._lock = threading.Lock()
+
+    def get(self, dataset: Dataset) -> SqlAgent:
+        with self._lock:
+            agent = self._agents.get(dataset.id)
+            if agent is None:
+                agent = self._agents[dataset.id] = SqlAgent(self.settings, dataset=dataset)
+            return agent
 
 
 class DeclaredLengthLimit:
@@ -598,26 +703,26 @@ def utc_midnight() -> str:
     return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
 
 
-def _defaults(agent: SqlAgent, user: User) -> tuple[str, str]:
+def _defaults(settings: Settings, user: User) -> tuple[str, str]:
     """Where a new chat starts: the person's own default if it is still offered to them."""
     if user.default_model:
         try:
             option, effort = resolve_choice(
                 user.default_model,
                 user.default_effort,
-                default_model=agent.settings.model,
-                default_effort=agent.settings.effort,
+                default_model=settings.model,
+                default_effort=settings.effort,
                 admin=user.is_admin,
             )
             return option.id, effort
         except ModelChoiceError:
             pass  # a model since withdrawn, or one only admins may pick
-    return agent.settings.model, agent.settings.effort
+    return settings.model, settings.effort
 
 
-def _choose(agent: SqlAgent, request: AskRequest, user: User) -> _Choice:
+def _choose(settings: Settings, request: AskRequest, user: User) -> _Choice:
     """Check the model and effort asked for. Admin-only models are refused to everyone else."""
-    default_model, default_effort = _defaults(agent, user)
+    default_model, default_effort = _defaults(settings, user)
     option, effort = resolve_choice(
         request.model,
         request.effort,
@@ -639,13 +744,19 @@ class _Claim:
     user_id: str | None = None
     stop: threading.Event = field(default_factory=threading.Event)
     """Set when the person presses Stop; the agent ends at its next step."""
+    dataset: str = SYNTHEA.id
+    """The dataset the conversation belongs to, and the run answers from."""
 
 
 def _claim(
-    conversations: ConversationStore, limits: SpendingLimits, conversation_id: str | None, user: User
+    conversations: ConversationStore,
+    limits: SpendingLimits,
+    conversation_id: str | None,
+    user: User,
+    dataset: str = SYNTHEA.id,
 ) -> _Claim:
     """Claim the conversation, then the budget, releasing the conversation if that fails."""
-    conversation_id, history, turn = conversations.begin(conversation_id, owner=user.id)
+    conversation_id, history, turn = conversations.begin(conversation_id, owner=user.id, dataset=dataset)
     try:
         reservation = limits.reserve(
             conversation_id,
@@ -656,12 +767,12 @@ def _claim(
     except LimitExceeded:
         conversations.finish(conversation_id, None)
         raise
-    return _Claim(conversation_id, history, turn, reservation, user.id)
+    return _Claim(conversation_id, history, turn, reservation, user.id, dataset=dataset)
 
 
 STREAM_DESCRIPTION = """Server-sent events, read with fetch because the request is a POST.
 
-- `conversation`: `{conversation_id, turn}`, sent first.
+- `conversation`: `{conversation_id, turn, dataset}`, sent first.
 - `step`: `{kind, detail}` for each step, where kind is sql, sql_result, sql_error,
   analysis, describe_table or lookup_definition.
 - `answer_delta`: `{headline, findings}`, the whole answer text written so far, sent as it
@@ -733,6 +844,7 @@ def _conversation_out(summary: ConversationSummary) -> ConversationOut:
         pinned_at=summary.pinned_at,
         last_model=summary.last_model,
         last_effort=summary.last_effort,
+        dataset=summary.dataset,
     )
 
 
@@ -822,9 +934,11 @@ def _start(
     return events
 
 
-async def _relay(events: asyncio.Queue[tuple[str, dict]], conversation_id: str, turn: int) -> AsyncIterator[str]:
+async def _relay(
+    events: asyncio.Queue[tuple[str, dict]], conversation_id: str, turn: int, dataset: str = SYNTHEA.id
+) -> AsyncIterator[str]:
     """Server-sent events for one run, ending with its answer or its error."""
-    yield _sse("conversation", {"conversation_id": conversation_id, "turn": turn})
+    yield _sse("conversation", {"conversation_id": conversation_id, "turn": turn, "dataset": dataset})
     while True:
         event, data = await events.get()
         yield _sse(event, data)

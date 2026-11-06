@@ -46,6 +46,7 @@ def build_record(result: "AgentResult", *, conversation_id: str | None = None, u
         "queries": [_query_record(record) for record in result.queries],
         "issues": asdict(result.issues),
         "as_of": str(result.as_of),
+        "dataset": result.dataset,
         "model": result.model,
         "effort": result.effort,
         "elapsed_s": round(result.elapsed_s, 2),

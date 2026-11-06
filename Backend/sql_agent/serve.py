@@ -20,6 +20,7 @@ import uvicorn
 
 from .config import ConfigError, load_settings
 from .conversations import NewerSchema
+from .db import QueryExecutionError
 from .google_login import load_google_config
 from .mailer import load_mailer
 from .service import create_app
@@ -37,9 +38,6 @@ def main(argv: list[str] | None = None) -> int:
         settings = load_settings()
     except ConfigError as exc:
         print(f"Settings error: {exc}", file=sys.stderr)
-        return 1
-    if not settings.db_path.exists():
-        print(f"No database at {settings.db_path}. Build it with: python -m sql_agent.load_data", file=sys.stderr)
         return 1
     if args.host not in LOCAL_HOSTS and not settings.secure_cookies:
         print(
@@ -66,10 +64,16 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     try:
+        # Builds the agent for the dataset an admin made active, or SQL_AGENT_DATASET's.
         app = create_app(mailer=mailer)
     except NewerSchema as exc:
         print(f"Conversations file error: {exc}", file=sys.stderr)
         return 1
+    except QueryExecutionError as exc:
+        print(f"Dataset error: {exc}", file=sys.stderr)
+        return 1
+    dataset = app.state.active_dataset.get()
+    print(f"Answering from {dataset.label}. An admin can switch datasets in the console.", file=sys.stderr)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 

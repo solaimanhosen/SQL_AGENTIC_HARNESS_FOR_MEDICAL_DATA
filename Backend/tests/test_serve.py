@@ -1,13 +1,18 @@
+from types import SimpleNamespace
+
 import pytest
 
 from sql_agent import serve
+from sql_agent.datasets import SYNTHEA
+
+APP = SimpleNamespace(state=SimpleNamespace(active_dataset=SimpleNamespace(get=lambda: SYNTHEA)))
 
 
 @pytest.fixture
 def launched(monkeypatch, sample_db_path):
     calls = []
     monkeypatch.setenv("SQL_AGENT_DB_PATH", str(sample_db_path))
-    monkeypatch.setattr(serve, "create_app", lambda **kwargs: calls.append(kwargs) or "app")
+    monkeypatch.setattr(serve, "create_app", lambda **kwargs: calls.append(kwargs) or APP)
     monkeypatch.setattr(serve.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
     return calls
 
@@ -52,3 +57,19 @@ def test_a_bad_mail_port_stops_it_starting(launched, monkeypatch, capsys):
     assert serve.main([]) == 1
     assert "SQL_AGENT_SMTP_PORT" in capsys.readouterr().err
     assert launched == []
+
+
+def test_it_names_the_dataset_it_answers_from(launched, capsys):
+    assert serve.main([]) == 0
+    assert "Answering from Synthea patient records" in capsys.readouterr().err
+
+
+def test_a_missing_dataset_database_stops_it_with_the_reason(monkeypatch, capsys):
+    from sql_agent.db import QueryExecutionError
+
+    def missing(**_):
+        raise QueryExecutionError("Database not found at um.db. Build it with python -m sql_agent.load_data.")
+
+    monkeypatch.setattr(serve, "create_app", missing)
+    assert serve.main([]) == 1
+    assert "Dataset error: Database not found at um.db" in capsys.readouterr().err

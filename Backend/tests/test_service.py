@@ -156,7 +156,15 @@ def _events(response):
 def test_health_reports_the_database_without_calling_the_model(settings, db):
     client, agent = _client(settings, db)
     body = client.get("/api/health").json()
-    assert body == {"status": "ok", "database": True, "tables": 2, "model": settings.model, "as_of": "2026-08-16"}
+    assert body == {
+        "status": "ok",
+        "database": True,
+        "tables": 2,
+        "model": settings.model,
+        "as_of": "2026-08-16",
+        "dataset": "synthea",
+        "dataset_label": "Synthea patient records",
+    }
     assert agent.questions == []
 
 
@@ -355,7 +363,7 @@ def test_a_streamed_answer_becomes_part_of_the_conversation(settings, db):
     first = _events(client.post("/api/ask/stream", json={"question": "How many have diabetes?"}))
     conversation_id = first[0][1]["conversation_id"]
     second = _events(client.post("/api/ask/stream", json={"question": "And heart disease?", "conversation_id": conversation_id}))
-    assert second[0][1] == {"conversation_id": conversation_id, "turn": 2}
+    assert second[0][1] == {"conversation_id": conversation_id, "turn": 2, "dataset": "synthea"}
     assert agent.histories[1][0].question == "How many have diabetes?"
 
 
