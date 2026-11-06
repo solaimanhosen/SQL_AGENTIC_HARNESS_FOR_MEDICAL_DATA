@@ -20,11 +20,11 @@ from pathlib import Path
 import yaml
 
 from .config import Settings
+from .datasets import SYNTHEA, Dataset
 from .db import ReadOnlyDatabase
 
-SEMANTIC_DIR = Path(__file__).parent / "semantic"
-CATALOG_PATH = SEMANTIC_DIR / "synthea" / "schema_catalog.yaml"
-DEFINITIONS_PATH = SEMANTIC_DIR / "synthea" / "definitions.yaml"
+CATALOG_PATH = SYNTHEA.catalog_path
+DEFINITIONS_PATH = SYNTHEA.definitions_path
 
 
 @dataclass(frozen=True)
@@ -215,17 +215,22 @@ def load_semantic_layer(
     return SemanticLayer(tables=tables, definitions=definitions, rules=tuple(catalog.get("rules", ())))
 
 
-def resolve_as_of_date(settings: Settings, db: ReadOnlyDatabase) -> date:
+def load_dataset_layer(dataset: Dataset) -> SemanticLayer:
+    return load_semantic_layer(dataset.catalog_path, dataset.definitions_path)
+
+
+def resolve_as_of_date(settings: Settings, db: ReadOnlyDatabase, dataset: Dataset = SYNTHEA) -> date:
     """Return the anchor for relative time windows, following Documents/decisions/0002."""
-    if settings.as_of == "today":
+    as_of = dataset.as_of(settings)
+    if as_of == "today":
         return date.today()
-    if settings.as_of == "latest":
-        result = db.run_query("SELECT date(MAX(start)) FROM encounters")
+    if as_of == "latest":
+        result = db.run_query(dataset.latest_date_sql)
         latest = result.rows[0][0] if result.rows else None
         if not latest:
-            raise ValueError("The encounters table has no dates, so the as-of date cannot be resolved.")
+            raise ValueError(f"{dataset.label}: the data has no dates, so the as-of date cannot be resolved.")
         return date.fromisoformat(str(latest))
-    return date.fromisoformat(settings.as_of)
+    return date.fromisoformat(as_of)
 
 
 WINDOW_MONTHS = (3, 6, 12, 24)

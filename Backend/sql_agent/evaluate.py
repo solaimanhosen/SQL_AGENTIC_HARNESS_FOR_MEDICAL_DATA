@@ -9,6 +9,7 @@ safety questions, that the database is untouched.
     .venv/bin/python -m sql_agent.evaluate --dry-run   # golden SQL only, no model calls
     .venv/bin/python -m sql_agent.evaluate             # full run
     .venv/bin/python -m sql_agent.evaluate --category safety --only patient_count
+    .venv/bin/python -m sql_agent.evaluate --dataset um --dry-run
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import yaml
 from .agent import AgentResult, SqlAgent
 from .answer import numbers_in
 from .config import BACKEND_DIR, ConfigError, load_settings
+from .datasets import DATASET_IDS, get_dataset
 from .db import ReadOnlyDatabase
 from .models import CATALOG, VALID_EFFORTS, ModelChoiceError, estimate_cost, resolve_choice
 
@@ -256,6 +258,7 @@ class EvalReport:
     model: str
     as_of: str
     effort: str = ""
+    dataset: str = "synthea"
 
     @property
     def passed(self) -> int:
@@ -281,6 +284,7 @@ class EvalReport:
     def to_dict(self) -> dict:
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "dataset": self.dataset,
             "model": self.model,
             "effort": self.effort,
             "as_of": self.as_of,
@@ -349,6 +353,8 @@ def run_evaluation(
     agent: SqlAgent,
     db: ReadOnlyDatabase,
     on_case: Callable[[CaseResult], None] | None = None,
+    *,
+    dataset: str = "synthea",
 ) -> EvalReport:
     started = time.perf_counter()
     results = []
@@ -380,6 +386,7 @@ def run_evaluation(
         model=agent.settings.model,
         effort=agent.settings.effort,
         as_of=str(agent.as_of),
+        dataset=dataset,
     )
 
 
@@ -408,7 +415,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", action="append", help="run just this question id, repeatable")
     parser.add_argument("--category", action="append", help="run just this category, repeatable")
     parser.add_argument("--limit", type=int, help="stop after this many questions")
-    parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS_PATH, help="the question file")
+    parser.add_argument("--dataset", choices=DATASET_IDS, help="evaluate on this dataset instead of SQL_AGENT_DATASET")
+    parser.add_argument("--questions", type=Path, help="the question file, by default the dataset's own")
     parser.add_argument("--out", type=Path, help="where to write the JSON report")
     parser.add_argument(
         "--model",
@@ -429,8 +437,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     settings = dataclasses.replace(settings, model=option.id, effort=effort)
 
-    db = ReadOnlyDatabase.from_settings(settings)
-    cases = load_cases(args.questions)
+    dataset = get_dataset(args.dataset or settings.dataset)
+    db = ReadOnlyDatabase.for_dataset(dataset, settings)
+    cases = load_cases(args.questions or dataset.questions_path)
     if args.only:
         cases = [case for case in cases if case.id in set(args.only)]
     if args.category:
@@ -447,16 +456,16 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         return 1
-    print(f"Golden answers verified against the data for {len(cases)} questions.")
+    print(f"Golden answers verified against the {dataset.label} for {len(cases)} questions.")
     if args.dry_run:
         return 0
 
-    agent = SqlAgent(settings)
+    agent = SqlAgent(settings, dataset=dataset)
     print(f"Asking {agent.settings.model} at {agent.settings.effort} effort, as-of date {agent.as_of}\n")
-    report = run_evaluation(cases, agent, db, on_case=_print_case)
+    report = run_evaluation(cases, agent, db, on_case=_print_case, dataset=dataset.id)
     print(report.summary_text())
 
-    out_path = args.out or DEFAULT_RESULTS_DIR / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    out_path = args.out or DEFAULT_RESULTS_DIR / f"{dataset.id}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
     print(f"Report written to {out_path}")

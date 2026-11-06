@@ -14,6 +14,7 @@ import argparse
 import sys
 
 from .config import ConfigError, load_settings
+from .datasets import DATASET_IDS, get_dataset
 from .db import ReadOnlyDatabase
 from .formatting import format_table
 
@@ -21,6 +22,7 @@ from .formatting import format_table
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run one read-only SQL statement through the guardrails.")
     parser.add_argument("sql", help="the SQL statement to run")
+    parser.add_argument("--dataset", choices=DATASET_IDS, help="run it on this dataset instead of SQL_AGENT_DATASET")
     args = parser.parse_args(argv)
 
     try:
@@ -29,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Settings error: {exc}", file=sys.stderr)
         return 1
 
-    db = ReadOnlyDatabase.from_settings(settings)
+    db = ReadOnlyDatabase.for_dataset(get_dataset(args.dataset or settings.dataset), settings)
     try:
         result = db.run_query(args.sql)
     except Exception as exc:

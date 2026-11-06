@@ -145,3 +145,10 @@ def test_the_default_model_must_be_one_the_picker_offers():
     assert load_settings({"SQL_AGENT_MODEL": "claude-sonnet-5-5"}).model == "claude-sonnet-5-5"
     with pytest.raises(ConfigError, match="SQL_AGENT_MODEL"):
         load_settings({"SQL_AGENT_MODEL": "claude-2"})
+
+
+def test_the_dataset_defaults_to_synthea_and_must_be_known():
+    assert load_settings({}).dataset == "synthea"
+    assert load_settings({"SQL_AGENT_DATASET": " Synthea "}).dataset == "synthea"
+    with pytest.raises(ConfigError, match="SQL_AGENT_DATASET"):
+        load_settings({"SQL_AGENT_DATASET": "elsewhere"})

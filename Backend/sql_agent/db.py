@@ -1,4 +1,4 @@
-"""Read-only access to the Synthea database.
+"""Read-only access to a dataset's database.
 
 Three independent layers stand between model-written SQL and the data:
 
@@ -8,9 +8,7 @@ Three independent layers stand between model-written SQL and the data:
 3. `sql_guard.validate_query` rejects anything that is not a single SELECT.
 
 Direct identity columns such as names and social security numbers are blocked at layer 2.
-This data is synthetic, but the agent should never have a path to columns like these.
-Coarse geography such as city, state, county and postal code stays available, because
-analysts group by it and it does not identify a person on its own.
+Each dataset lists its own in sql_agent/datasets/.
 """
 
 from __future__ import annotations
@@ -23,21 +21,13 @@ from pathlib import Path
 from typing import Iterator
 
 from .config import Settings
+from .datasets import Dataset
+from .datasets.synthea import BLOCKED_COLUMNS  # noqa: F401  (re-exported)
 from .sql_guard import UnsafeQueryError, validate_query
 
 DEFAULT_MAX_ROWS = 200
 DEFAULT_ANALYSIS_MAX_ROWS = 100_000
 DEFAULT_TIMEOUT_SECONDS = 15.0
-
-# Columns the agent may never read, by table.
-BLOCKED_COLUMNS: dict[str, frozenset[str]] = {
-    "patients": frozenset(
-        {
-            "ssn", "drivers", "passport", "prefix", "first", "middle",
-            "last", "suffix", "maiden", "address", "lat", "lon", "birthplace",
-        }
-    ),
-}
 
 # Actions the authorizer permits. Reads are permitted per column, see _authorize.
 _ALLOWED_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE})
@@ -119,10 +109,22 @@ class ReadOnlyDatabase:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "ReadOnlyDatabase":
+        """Synthea's database, as before there were datasets."""
         return cls(
             settings.db_path,
             max_rows=settings.max_rows,
             timeout_seconds=settings.query_timeout_seconds,
+            analysis_max_rows=settings.analysis_max_rows,
+        )
+
+    @classmethod
+    def for_dataset(cls, dataset: Dataset, settings: Settings) -> "ReadOnlyDatabase":
+        """The dataset's database, with its own identity columns blocked."""
+        return cls(
+            dataset.db_path(settings),
+            max_rows=settings.max_rows,
+            timeout_seconds=settings.query_timeout_seconds,
+            blocked_columns=dict(dataset.blocked_columns),
             analysis_max_rows=settings.analysis_max_rows,
         )
 

@@ -22,6 +22,7 @@ import anthropic
 
 from sql_agent.agent import AgentError, AgentResult, SqlAgent, describe_failure
 from sql_agent.config import ConfigError
+from sql_agent.datasets import DATASET_IDS, find_dataset
 from sql_agent.formatting import format_table
 from sql_agent.payload import answer_payload
 from sql_agent.report import render_report
@@ -104,10 +105,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--report", metavar="FILE", type=Path, help="also write the answer as a self-contained HTML report"
     )
+    parser.add_argument("--dataset", choices=DATASET_IDS, help="ask about this dataset instead of SQL_AGENT_DATASET")
     args = parser.parse_args(argv)
 
     try:
-        agent = SqlAgent()
+        agent = SqlAgent(dataset=find_dataset(args.dataset))
     except ConfigError as exc:
         print(f"Settings error: {exc}", file=sys.stderr)
         return 1
@@ -115,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.json:
         print(f"Question: {args.question}")
         if args.verbose:
-            print(f"Model {agent.settings.model}, as-of date {agent.as_of}")
+            print(f"{agent.dataset.label}, model {agent.settings.model}, as-of date {agent.as_of}")
 
     try:
         result = agent.answer(args.question, on_event=print_event if args.verbose and not args.json else None)

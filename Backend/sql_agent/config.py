@@ -15,6 +15,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .datasets import DATASET_IDS, DEFAULT_DATASET
 from .models import CATALOG, VALID_EFFORTS, find_model
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -92,6 +93,8 @@ class Settings:
     """The address people open the application at. Google returns them to it after sign-in."""
     registration_open: bool = True
     """Whether anyone may create an account, until an admin changes it in the application."""
+    dataset: str = DEFAULT_DATASET
+    """The dataset the command line uses, and the service's until an admin chooses one."""
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -146,7 +149,15 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         secure_cookies=_parse_bool("SQL_AGENT_SECURE_COOKIES", env.get("SQL_AGENT_SECURE_COOKIES", "true")),
         public_url=_parse_public_url(env.get("SQL_AGENT_PUBLIC_URL", DEFAULT_PUBLIC_URL)),
         registration_open=_parse_registration(env.get("SQL_AGENT_REGISTRATION", "open")),
+        dataset=_parse_dataset(env.get("SQL_AGENT_DATASET", DEFAULT_DATASET)),
     )
+
+
+def _parse_dataset(raw: str) -> str:
+    value = raw.strip().lower() or DEFAULT_DATASET
+    if value not in DATASET_IDS:
+        raise ConfigError(f"SQL_AGENT_DATASET must be one of {', '.join(DATASET_IDS)}; got {raw!r}")
+    return value
 
 
 def _parse_public_url(raw: str) -> str:
