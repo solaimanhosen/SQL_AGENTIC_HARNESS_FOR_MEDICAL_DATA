@@ -6,6 +6,7 @@ import {
   Answer,
   ConversationChanges,
   ConversationSummary,
+  DatasetInfo,
   Draft,
   ModelCatalog,
   ModelChoice,
@@ -33,7 +34,8 @@ export interface Exchange {
 /**
  * The conversation on screen and the list of stored ones. Each question after the first
  * carries the conversation id, so the service can read it as a follow-up. The service keeps
- * every conversation, so one can be opened again and continued.
+ * every conversation, so one can be opened again and continued. It lists only the conversations
+ * of the dataset an admin has made active.
  */
 @Injectable({ providedIn: 'root' })
 export class ChatStore {
@@ -66,6 +68,23 @@ export class ChatStore {
   readonly catalog = signal<ModelCatalog | null>(null);
   /** The model and effort the next question runs on. It may change between questions. */
   readonly choice = signal<ModelChoice | null>(null);
+  /** The dataset questions are answered from. Null until the service has said. */
+  readonly dataset = signal<DatasetInfo | null>(null);
+
+  /** Ask which dataset is in use. Without an answer the page keeps its general wording. */
+  async loadDataset(): Promise<void> {
+    try {
+      this.dataset.set(await this.api.dataset());
+    } catch {
+      // Kept as it was; an ended session sends the person to sign in (Auth).
+    }
+  }
+
+  /** An admin switched datasets since this page loaded: follow the one now in use. */
+  private datasetSwitched(): void {
+    void this.loadDataset();
+    void this.refreshConversations();
+  }
 
   /**
    * Fetch the models on offer, and start with the default if nothing is chosen yet, or with
@@ -167,6 +186,11 @@ export class ChatStore {
       if (error instanceof ApiError && error.kind === 'unknown_conversation') {
         this.conversations.update((list) => list.filter((item) => item.id !== id));
         this.toasts.error('That conversation was deleted or never existed.');
+      } else if (error instanceof ApiError && error.kind === 'inactive_dataset') {
+        // Kept by the service, and listed again once its dataset is back in use.
+        this.conversations.update((list) => list.filter((item) => item.id !== id));
+        this.toasts.error(error.message);
+        this.datasetSwitched();
       } else if (!(error instanceof ApiError && error.status === 401)) {
         this.toasts.error('The conversation could not be opened. Try again.');
       }
@@ -300,6 +324,10 @@ export class ChatStore {
       if (failure.kind === 'unknown_conversation') {
         // The service restarted or forgot the conversation. The next question starts anew.
         this.conversationId.set(null);
+      } else if (failure.kind === 'inactive_dataset') {
+        // The conversation's dataset is no longer in use. Asking again starts one on the new data.
+        this.conversationId.set(null);
+        this.datasetSwitched();
       }
       this.patch(id, { status: 'failed', error: failure, draft: undefined });
     } finally {

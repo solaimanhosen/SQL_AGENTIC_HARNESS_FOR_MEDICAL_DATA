@@ -276,6 +276,8 @@ export class ChecksSection implements OnInit, OnDestroy {
   protected readonly shown = signal<Shown | null>(null);
   protected readonly problem = signal<string | null>(null);
   private readonly choices = signal<Record<string, Record<string, string>>>({});
+  /** The dataset questions are answered from, which a dataset check starts on. */
+  private readonly activeDataset = signal<string | null>(null);
   protected readonly states = RUN_STATES;
   protected readonly when = formatWhen;
 
@@ -299,6 +301,7 @@ export class ChecksSection implements OnInit, OnDestroy {
   }
 
   async ngOnInit(): Promise<void> {
+    void this.loadActiveDataset();
     await this.refresh();
     // A check started before this page was opened is followed from where it is.
     const running = this.jobs().find((job) => job.running && job.latest);
@@ -320,7 +323,16 @@ export class ChecksSection implements OnInit, OnDestroy {
   }
 
   protected chosen(job: string, name: string, fallback: string): string {
-    return this.choices()[job]?.[name] ?? fallback;
+    const active = name === 'dataset' ? this.activeDataset() : null;
+    return this.choices()[job]?.[name] ?? active ?? fallback;
+  }
+
+  private async loadActiveDataset(): Promise<void> {
+    try {
+      this.activeDataset.set((await this.admin.overview()).dataset?.id ?? null);
+    } catch {
+      // The checks keep their own default.
+    }
   }
 
   protected choose(job: string, name: string, value: string): void {

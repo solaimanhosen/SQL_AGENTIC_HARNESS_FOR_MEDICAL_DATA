@@ -76,7 +76,11 @@
           }
           @default {
             @let info = healthInfo()!;
-            <span>Connected · synthetic data as of {{ info.as_of }}</span>
+            @let label = store.dataset()?.label ?? info.dataset_label;
+            <span
+              >Connected · {{ label ? label + ',' : 'synthetic data' }} as of
+              {{ store.dataset()?.as_of ?? info.as_of }}</span
+            >
           }
         }
       </p>
@@ -99,13 +103,16 @@
       <p class="visually-hidden" role="status">Opening the conversation…</p>
     } @else if (!store.exchanges().length) {
       <section class="intro">
-        <h2>Ask about the patient database in plain language</h2>
+        <h2>Ask about the data in plain language</h2>
+        @if (store.dataset(); as dataset) {
+          <p class="dataset">{{ dataset.description }}</p>
+        }
         <p>
           The agent writes read-only SQL, checks the results, and explains the answer with the
           queries behind every figure. Follow-up questions build on the conversation.
         </p>
         <ul class="examples">
-          @for (example of examples; track example) {
+          @for (example of examples(); track example) {
             <li>
               <button
                 type="button"
@@ -137,7 +144,7 @@
         [placeholder]="
           store.exchanges().length
             ? 'Ask a follow-up, or a new question'
-            : 'Ask a question about the patient data'
+            : 'Ask a question about the data'
         "
         [stopping]="store.stopping()"
         (stop)="store.stop()"

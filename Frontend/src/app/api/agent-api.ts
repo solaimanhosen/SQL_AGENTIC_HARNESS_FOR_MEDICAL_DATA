@@ -9,6 +9,7 @@ import {
   ConversationChanges,
   ConversationDetail,
   ConversationSummary,
+  DatasetInfo,
   Draft,
   Health,
   ModelCatalog,
@@ -172,6 +173,12 @@ export class AgentApi {
   async health(): Promise<Health> {
     const response = await this.request('/health', { method: 'GET' });
     return (await response.json()) as Health;
+  }
+
+  /** The dataset questions are answered from, with the examples to offer. */
+  async dataset(): Promise<DatasetInfo> {
+    const response = await this.request('/dataset', { method: 'GET' });
+    return (await response.json()) as DatasetInfo;
   }
 
   /**
