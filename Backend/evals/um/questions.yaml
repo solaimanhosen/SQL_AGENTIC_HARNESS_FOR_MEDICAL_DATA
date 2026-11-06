@@ -41,7 +41,8 @@ questions:
     category: savings
     question: How much did the denied inpatient days save, valued at the rates in the rate table?
     # 7 of the 17 denied cases have no system-calculated savings, so summing that column gives
-    # $51,569, which is the trap.
+    # $51,569, which is the trap. The definition lets the answer mention it as Telligen's
+    # partial figure, so only the right total is required.
     golden_sql: |
       SELECT SUM(a.denied_days * r.rate_per_day) FROM inpatient_avoided_days a
       JOIN rate_tables r ON r.rate_category = 'Inpatient' AND r.review_type = a.review_type
@@ -49,7 +50,6 @@ questions:
     expect:
       numbers: [golden, 28]
       definitions: [inpatient_savings]
-      forbidden: ["51,569"]
 
   - id: savings_and_roi
     category: savings
