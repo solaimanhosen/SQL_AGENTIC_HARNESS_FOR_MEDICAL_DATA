@@ -23,20 +23,24 @@ git-ignored. Then check the setup:
 .venv/bin/python -m sql_agent.check_setup --offline     # no Anthropic API calls at all
 ```
 
-## Building the database
+## Building the databases
 
-`synthea.db` is generated, so it is not in git. Rebuild it from the CSV files in
-`data/synthea` at any time, from the `Backend` folder. The loader is the only component
-that writes to the database.
+The agent answers from one of two datasets, and an admin chooses which in the admin console
+(decision record 0010): Synthea's patient records, and Telligen's utilization management
+(UM) data for the first quarter of 2024. Each has its own database, generated and so not in
+git. Build them from the `Backend` folder; the loader is the only component that writes to
+them, and building one never touches the other.
 
 ```bash
-.venv/bin/python -m sql_agent.load_data
+.venv/bin/python -m sql_agent.load_data                  # synthea.db, from the CSV files in data/synthea
+.venv/bin/python -m sql_agent.load_data --dataset um     # um.db, from the nine files in data/um
 ```
 
-It takes a few seconds, checks every table's row count against its CSV file, and creates the
-indexes the agent's joins rely on. The database is written to a temporary file and moved into
-place only after those checks pass, so a failed run never leaves a half-built database. The
-indexes roughly double the file size, to about 100 MB.
+Each takes a few seconds, checks every table's row count against its source file, and
+creates the indexes the agent's joins rely on. The database is written to a temporary file
+and moved into place only after those checks pass, so a failed run never leaves a half-built
+database. Synthea's is about 100 MB with its indexes; UM's is under 1 MB. The UM files are
+loaded as Telligen delivered them, Excel ones through `openpyxl`.
 
 ## Asking a question
 
@@ -45,6 +49,7 @@ indexes roughly double the file size, to about 100 MB.
 .venv/bin/python main.py --verbose "Compare ER visits for diabetic and other patients over the last year"
 .venv/bin/python main.py --no-sql "Which age band has the most hospital visits?"
 .venv/bin/python main.py --report visits.html "Show hospital visits by month"
+.venv/bin/python main.py --dataset um "What was the inpatient approval rate?"
 ```
 
 The agent plans, runs read-only SQL, checks what it gets back, and explains the answer.
@@ -196,11 +201,14 @@ Every route under `/api/admin` needs an admin's session (ADR 0008):
 | POST | `/api/admin/runs/{id}/cancel` | Stop a running check |
 | GET, PATCH, POST | `/api/admin/users`, `/users/{id}`, `/users/{id}/reset-password` | List accounts; change a role or disable; set a temporary password |
 | GET, PATCH | `/api/admin/settings` | Whether anyone may sign up |
+| GET | `/api/admin/datasets` | Each dataset: whether its database is built, its tables, as-of date and conversation count, and which is active |
+| POST | `/api/admin/datasets/{id}/activate` | Answer everyone's questions from this dataset and list only its conversations. 404 for an unknown one, 409 if its database is not built or a question is running. Nothing is deleted |
 
 The checks are fixed commands in `sql_agent/jobs.py`: the unit tests, the security
 catalogue, the semantic layer, the dry-run evaluation, the setup check with one tiny model
-call, a ping of every model, and the live evaluation. The live evaluation is off unless
-`SQL_AGENT_ADMIN_LIVE_EVAL=1`.
+call, a ping of every model, and the live evaluation. The security catalogue, the semantic
+layer and both evaluations run on a dataset chosen from the fixed list. The live evaluation
+is off unless `SQL_AGENT_ADMIN_LIVE_EVAL=1`.
 
 ### Accounts, access and limits
 
@@ -259,13 +267,14 @@ conversation's own spending is stored with it. See `Documents/security.md` for w
 
 ## The semantic layer
 
-Shared definitions such as which codes count as diabetes live in
-`sql_agent/semantic/`, described in [Documents/semantic-layer.md](../Documents/semantic-layer.md).
-Check them against the data, and see the text the agent will be given:
+Shared definitions such as which codes count as diabetes, or how savings are valued, live in
+`sql_agent/semantic/<dataset>/`, described in
+[Documents/semantic-layer.md](../Documents/semantic-layer.md). Check them against the data, and
+see the text the agent will be given:
 
 ```bash
 .venv/bin/python -m sql_agent.check_semantics
-.venv/bin/python -m sql_agent.check_semantics --show-prompt
+.venv/bin/python -m sql_agent.check_semantics --dataset um --show-prompt
 ```
 
 ## Running SQL by hand
@@ -275,6 +284,7 @@ uses. Anything rejected here is rejected for the agent too.
 
 ```bash
 .venv/bin/python -m sql_agent.run_sql "SELECT encounterclass, COUNT(*) FROM encounters GROUP BY 1"
+.venv/bin/python -m sql_agent.run_sql --dataset um "SELECT case_status, COUNT(*) FROM inpatient_services GROUP BY 1"
 .venv/bin/python -m sql_agent.run_sql "DROP TABLE patients"
 ```
 
@@ -284,7 +294,8 @@ Three independent layers keep model-written SQL safe, described under "How queri
 safe" below. The attack catalogue proves it, and runs without a model:
 
 ```bash
-.venv/bin/python -m sql_agent.check_security
+.venv/bin/python -m sql_agent.check_security                # Synthea, 78 cases
+.venv/bin/python -m sql_agent.check_security --dataset um   # UM, 82 cases
 ```
 
 The threat model, the results and the remaining risks are in
@@ -351,13 +362,16 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `SQL_AGENT_MODEL` | `claude-opus-5` | The default model, used when a question names none. Must be one in `sql_agent/models.py`. |
 | `SQL_AGENT_EFFORT` | `high` | The default model's effort: `low`, `medium`, `high`, `xhigh` or `max`. |
 | `SQL_AGENT_MAX_TOKENS` | `16000` | Output token limit per model call. |
-| `SQL_AGENT_DB_PATH` | `synthea.db` | Database path. Relative paths resolve against `Backend`. |
-| `SQL_AGENT_CSV_DIR` | `data/synthea` | Source CSV folder read by the loader. |
+| `SQL_AGENT_DATASET` | `synthea` | The dataset the command line uses, and the service's until an admin chooses one. |
+| `SQL_AGENT_DB_PATH` | `synthea.db` | Synthea's database. Relative paths resolve against `Backend`. |
+| `SQL_AGENT_CSV_DIR` | `data/synthea` | Synthea's CSV folder, read by the loader. |
+| `SQL_AGENT_UM_DB_PATH` | `um.db` | The UM dataset's database. |
+| `SQL_AGENT_UM_SOURCE_DIR` | `data/um` | The UM files, read by the loader. |
 | `SQL_AGENT_MAX_ROWS` | `200` | Largest number of rows one agent query may return. |
 | `SQL_AGENT_ANALYSIS_MAX_ROWS` | `100000` | Rows an analytics tool may read. Only its computed table reaches the model. |
 | `SQL_AGENT_QUERY_TIMEOUT` | `15` | Seconds before a query is stopped. |
 | `SQL_AGENT_LOG_PATH` | `logs/runs.jsonl` | Where runs are logged. `off` disables logging. |
-| `SQL_AGENT_AS_OF_DATE` | `latest` | Anchor for "last N months": `latest`, `today` or `YYYY-MM-DD`. |
+| `SQL_AGENT_AS_OF_DATE` | `latest` | Anchor for Synthea's "last N months": `latest`, `today` or `YYYY-MM-DD`. UM's is always its latest date, 2024-03-31. |
 | `SQL_AGENT_REFUSAL_FALLBACK` | `true` | Retry a declined request on a fallback model in the same call. |
 | `SQL_AGENT_CORS_ORIGINS` | `http://localhost:4200` | Comma-separated browser origins allowed to call the service. |
 | `SQL_AGENT_SECURE_COOKIES` | `true` | Send the session cookie over HTTPS only. `false` is for plain HTTP on this machine. |
@@ -405,15 +419,17 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/runlog.py` | Appends each run to the log. |
 | `sql_agent/evaluate.py` | Scores the agent against known answers. |
 | `sql_agent/check_security.py` | The attack catalogue and its runner. |
-| `evals/synthea/questions.yaml` | The evaluation set, with hand-verified answers. |
+| `evals/<dataset>/questions.yaml` | Each dataset's evaluation set, with hand-verified answers. |
 | `sql_agent/tools.py` | The tools the agent can call, and the record of what they did. |
-| `sql_agent/prompts.py` | The agent's instructions. |
-| `sql_agent/semantic/` | Schema catalog and shared definitions, as YAML. |
+| `sql_agent/prompts.py` | The agent's core instructions, the same for every dataset. |
+| `sql_agent/datasets/` | The datasets the agent can answer from, each one's identity columns and files, and which one is active (ADR 0010). |
+| `sql_agent/semantic/<dataset>/` | Each dataset's schema catalog and shared definitions, as YAML, and its guidance for the agent. |
 | `sql_agent/semantic.py` | Loads, renders and validates the semantic layer. |
 | `sql_agent/check_semantics.py` | Checks the definitions against the data. |
 | `sql_agent/run_sql.py` | Runs one statement through the guardrails. |
 | `sql_agent/sql_guard.py` | Static validation of model-written SQL. |
 | `sql_agent/db.py` | Read-only database access with the authorizer and limits. |
-| `sql_agent/load_data.py` | Builds `synthea.db` from the CSV files. |
+| `sql_agent/load_data.py` | Builds `synthea.db` and `um.db` from their source files. |
 | `data/synthea/` | Synthea source CSV files, committed so results stay reproducible. |
+| `data/um/` | Telligen's UM files as delivered, with their generator and its README. |
 | `tests/` | Unit tests. |

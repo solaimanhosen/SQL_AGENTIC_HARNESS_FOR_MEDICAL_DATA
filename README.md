@@ -10,8 +10,10 @@ SQL and the evidence behind every figure.
 > they are confirmed, and the exact dates of the window.
 
 An Iowa State University Creative Component project (fall 2026), built for Telligen. It
-runs on a synthetic [Synthea](https://synthetichealth.github.io/synthea/) database of 108
-patients, so no real patient data is involved.
+runs on synthetic data only, so no real patient data is involved: a
+[Synthea](https://synthetichealth.github.io/synthea/) database of 108 patients, and Telligen's
+utilization management data for the first quarter of 2024. An admin chooses which one
+everyone's questions use, and each keeps its own conversations.
 
 ## How it works
 
@@ -61,7 +63,8 @@ You need Python 3.10 or later, Node 22.22 or 24.15 or later, and an Anthropic AP
 cd Backend
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env                          # then paste ANTHROPIC_API_KEY into .env
-.venv/bin/python -m sql_agent.load_data
+.venv/bin/python -m sql_agent.load_data                  # Synthea
+.venv/bin/python -m sql_agent.load_data --dataset um     # Telligen's UM data
 .venv/bin/python -m sql_agent.users create you@example.org --admin --claim-unowned
 .venv/bin/python -m sql_agent.serve           # http://127.0.0.1:8000, API docs at /docs
 
