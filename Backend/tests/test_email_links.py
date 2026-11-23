@@ -172,7 +172,7 @@ def test_a_file_at_schema_version_5_gains_the_links_table(tmp_path):
     old.commit()
     old.close()
     database = AppDatabase(path)
-    assert database.schema_version() == SCHEMA_VERSION == 6
+    assert database.schema_version() == SCHEMA_VERSION >= 6
     accounts = AccountStore(database)
     assert accounts.get_user("u1").is_admin
     assert accounts.use_verify_token(accounts.issue_email_token("u1", "verify")).id == "u1"

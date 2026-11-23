@@ -1,4 +1,4 @@
-"""The service's own SQLite database: conversations, users and sign-in sessions.
+"""The service's own SQLite database: conversations, users, sign-in sessions and settings.
 
 It is never the patient database, which is read-only and replaced whenever the loader runs.
 One file keeps the stores together, so a conversation's owner is a user in the same file.
@@ -117,6 +117,12 @@ MIGRATIONS: tuple[str, ...] = (
         expires_at TEXT NOT NULL
     );
     CREATE INDEX email_tokens_by_user ON email_tokens(user_id, purpose);
+    """,
+    # 7: datasets. A conversation belongs to the dataset it was started on and is listed only
+    # while an admin has that dataset active. Every conversation from before is Synthea's.
+    """
+    ALTER TABLE conversations ADD COLUMN dataset TEXT NOT NULL DEFAULT 'synthea';
+    CREATE INDEX conversations_by_owner_dataset ON conversations(owner, dataset, updated_at);
     """,
 )
 SCHEMA_VERSION = 1 + len(MIGRATIONS)

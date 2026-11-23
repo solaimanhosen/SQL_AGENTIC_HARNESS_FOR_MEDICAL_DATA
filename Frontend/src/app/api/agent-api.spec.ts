@@ -91,6 +91,13 @@ describe('AgentApi', () => {
     });
   });
 
+  it('reads the dataset in use', async () => {
+    const dataset = { id: 'um', label: 'UM', description: '', examples: [], as_of: '2024-03-31' };
+    const { api, fetchSpy } = setup(async () => jsonResponse(dataset, 200));
+    expect(await api.dataset()).toEqual(dataset);
+    expect(fetchSpy.mock.calls[0][0]).toBe('/api/dataset');
+  });
+
   it('reads the models on offer', async () => {
     const catalog = { default_model: 'claude-opus-5', default_effort: 'high', models: [] };
     const { api, fetchSpy } = setup(async () => jsonResponse(catalog, 200));

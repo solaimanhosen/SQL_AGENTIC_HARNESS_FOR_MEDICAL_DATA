@@ -3,8 +3,15 @@ import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
-import { AgentApi } from '../api/agent-api';
-import { AdminMetrics, AdminOverview, AdminUser, JobInfo, RunRecord } from '../api/admin-types';
+import { AgentApi, ApiError } from '../api/agent-api';
+import {
+  AdminDataset,
+  AdminMetrics,
+  AdminOverview,
+  AdminUser,
+  JobInfo,
+  RunRecord,
+} from '../api/admin-types';
 import { AuthUser } from '../api/types';
 import { provideAppRouter } from '../app.config';
 import { catalogFixture, userFixture } from '../testing/fixtures';
@@ -59,6 +66,7 @@ function job(id: string, overrides: Partial<JobInfo> = {}): JobInfo {
 const OVERVIEW: AdminOverview = {
   service: { started_at: '2026-10-22T00:00:00Z', uptime_seconds: 3725 },
   database: { ok: true, tables: 18, as_of: '2026-08-16' },
+  dataset: { id: 'synthea', label: 'Synthea patient records' },
   application_database: { schema_version: 5 },
   anthropic_key_set: true,
   default_model: 'claude-opus-5',
@@ -167,6 +175,31 @@ const PEOPLE: AdminUser[] = [
   },
 ];
 
+function datasetFixture(overrides: Partial<AdminDataset> = {}): AdminDataset {
+  return {
+    id: 'synthea',
+    label: 'Synthea patient records',
+    description: 'Synthetic clinical records for 108 patients.',
+    active: true,
+    available: true,
+    tables: 18,
+    as_of: '2026-08-16',
+    problem: null,
+    conversations: 5,
+    ...overrides,
+  };
+}
+
+const UM_DATASET = datasetFixture({
+  id: 'um',
+  label: 'Utilization management, Q1 2024',
+  description: 'Synthetic utilization reviews.',
+  active: false,
+  tables: 9,
+  as_of: '2024-03-31',
+  conversations: 2,
+});
+
 function fakes(user: AuthUser = ADMIN) {
   const api = {
     signedOut: signal(0),
@@ -184,6 +217,7 @@ function fakes(user: AuthUser = ADMIN) {
     })),
   };
   let jobs = [job('tests', { latest: run() }), job('connections')];
+  let datasets = [datasetFixture(), UM_DATASET];
   const admin = {
     overview: vi.fn(async () => OVERVIEW),
     metrics: vi.fn(async (_days: number) => METRICS),
@@ -223,6 +257,11 @@ function fakes(user: AuthUser = ADMIN) {
     resetPassword: vi.fn(async () => ({ temporary_password: 'Tmp-Pass-123456' })),
     settings: vi.fn(async () => ({ registration_open: true })),
     changeSettings: vi.fn(async (open: boolean) => ({ registration_open: open })),
+    datasets: vi.fn(async () => datasets),
+    activateDataset: vi.fn(async (id: string) => {
+      datasets = datasets.map((item) => ({ ...item, active: item.id === id }));
+      return datasets.find((item) => item.id === id)!;
+    }),
   };
   return { api, admin };
 }
@@ -278,7 +317,14 @@ describe('reaching the admin console', () => {
 
   it('opens on the overview, with its sections in the address', async () => {
     const { harness, page } = await open('/admin');
-    expect(texts(page, '.tab')).toEqual(['Overview', 'Checks', 'Monitoring', 'People', 'Settings']);
+    expect(texts(page, '.tab')).toEqual([
+      'Overview',
+      'Checks',
+      'Monitoring',
+      'People',
+      'Datasets',
+      'Settings',
+    ]);
     await harness.navigateByUrl('/admin?tab=people');
     await settle(harness);
     expect(page.querySelector('.tab[aria-current=page]')?.textContent?.trim()).toBe('People');
@@ -290,7 +336,7 @@ describe('the overview', () => {
     const { page } = await open('/admin');
     const tiles = texts(page, '.tile .name');
     expect(tiles).toEqual([
-      'Patient database',
+      'Dataset',
       'Anthropic API key',
       'Sign-in',
       'Service',
@@ -299,6 +345,9 @@ describe('the overview', () => {
     ]);
     expect(page.querySelector('.tile .big')?.textContent?.trim()).toBe('1h 2m');
     expect(page.querySelector('[role=meter]')?.getAttribute('aria-valuenow')).toBe('1060000');
+    expect(texts(page, '.tile .detail')[0]).toBe(
+      'Synthea patient records · 18 tables · data as of 2026-08-16',
+    );
     expect(texts(page, '.checks .check-name')).toContain('Security catalogue');
     expect(page.querySelector('.checks .state.bad')?.textContent?.trim()).toBe('Failed');
   });
@@ -421,6 +470,99 @@ describe('people', () => {
       .click();
     await settle(harness);
     expect(page.querySelector('.secret')).toBeNull();
+  });
+});
+
+describe('datasets', () => {
+  it('shows each dataset, which is active, and what each keeps', async () => {
+    const { page } = await open('/admin?tab=datasets');
+    expect(texts(page, '.dataset h3')).toEqual(['Synthea patient records', UM_DATASET.label]);
+    expect(page.querySelector('.dataset.current h3')?.textContent?.trim()).toBe(
+      'Synthea patient records',
+    );
+    expect(page.querySelector('.dataset.current .state')?.textContent?.trim()).toBe('Active');
+    expect(page.querySelector('.dataset.current .switch')).toBeNull();
+    expect(texts(page, '.dataset:not(.current) dd')).toEqual(['9', '2024-03-31', '2']);
+  });
+
+  it('switches only after asking, saying that nothing is deleted', async () => {
+    const { harness, page, admin } = await open('/admin?tab=datasets');
+    (page.querySelector('.dataset:not(.current) .switch') as HTMLButtonElement).click();
+    await settle(harness);
+    const message = document.querySelector('app-confirm-dialog p')?.textContent ?? '';
+    expect(message).toContain('answered from Utilization management, Q1 2024');
+    expect(message).toContain('The 5 conversations on Synthea patient records are kept');
+    (document.querySelector('app-confirm-dialog .secondary') as HTMLButtonElement).click();
+    await settle(harness);
+    expect(admin.activateDataset).not.toHaveBeenCalled();
+
+    (page.querySelector('.dataset:not(.current) .switch') as HTMLButtonElement).click();
+    await confirmDialog(harness);
+    expect(admin.activateDataset).toHaveBeenCalledWith('um');
+    expect(page.querySelector('.settings-status')?.textContent?.trim()).toBe(
+      'Questions are now answered from Utilization management, Q1 2024.',
+    );
+    expect(page.querySelector('.dataset.current h3')?.textContent?.trim()).toBe(UM_DATASET.label);
+  });
+
+  it('cannot switch to a dataset that is not built, and says how to build it', async () => {
+    const { harness, page, admin } = await open('/admin?tab=datasets');
+    admin.datasets.mockResolvedValue([
+      datasetFixture(),
+      {
+        ...UM_DATASET,
+        available: false,
+        tables: 0,
+        as_of: null,
+        problem:
+          'Its database has not been built. In Backend, run: python -m sql_agent.load_data --dataset um',
+      },
+    ]);
+    await harness.navigateByUrl('/admin?tab=overview');
+    await harness.navigateByUrl('/admin?tab=datasets');
+    await settle(harness);
+    const button = page.querySelector('.dataset:not(.current) .switch') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(page.querySelector('.dataset:not(.current) .state')?.textContent?.trim()).toBe(
+      'Unavailable',
+    );
+    expect(page.querySelector('.problem')?.textContent).toContain('load_data --dataset um');
+  });
+
+  it('shows the reason when the service refuses the switch', async () => {
+    const { harness, page, admin } = await open('/admin?tab=datasets');
+    admin.activateDataset.mockRejectedValue(
+      new ApiError(409, 'questions_running', '1 question is being answered.'),
+    );
+    (page.querySelector('.dataset:not(.current) .switch') as HTMLButtonElement).click();
+    await confirmDialog(harness);
+    const status = page.querySelector('.settings-status');
+    expect(status?.textContent?.trim()).toBe('1 question is being answered.');
+    expect(status?.classList).toContain('error');
+  });
+
+  it('starts a dataset check on the dataset in use', async () => {
+    const { harness, page, admin } = await open('/admin?tab=checks');
+    const choice = {
+      name: 'dataset',
+      label: 'Dataset',
+      options: ['synthea', 'um'],
+      default: 'synthea',
+    };
+    admin.jobs.mockResolvedValue([
+      job('tests', { id: 'semantics', paid: false, choices: [choice] }),
+    ]);
+    admin.overview.mockResolvedValue({
+      ...OVERVIEW,
+      dataset: { id: 'um', label: UM_DATASET.label },
+    });
+    await harness.navigateByUrl('/admin?tab=overview');
+    await harness.navigateByUrl('/admin?tab=checks');
+    await settle(harness);
+    expect((page.querySelector('.choice select') as HTMLSelectElement).value).toBe('um');
+    (page.querySelector('.job .run') as HTMLButtonElement).click();
+    await settle(harness);
+    expect(admin.startRun).toHaveBeenCalledWith('semantics', { dataset: 'um' });
   });
 });
 

@@ -1,0 +1,19 @@
+ICD10_Code,Description,Chapter_Number,Chapter_Title,Category,DATA_SOURCE,GENERATED_DATE
+I21.9,"Acute myocardial infarction, unspecified",9,Diseases of the circulatory system,I00-I99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+I50.9,"Heart failure, unspecified",9,Diseases of the circulatory system,I00-I99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+J44.1,COPD with acute exacerbation,10,Diseases of the respiratory system,J00-J99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+J18.9,"Pneumonia, unspecified organism",10,Diseases of the respiratory system,J00-J99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+S72.001A,"Fracture of unspecified part of neck of right femur, initial",19,"Injury, poisoning and certain other consequences of external causes",S00-T88,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+K40.90,"Unilateral inguinal hernia, unspecified",11,Diseases of the digestive system,K00-K95,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+M17.11,"Unilateral primary osteoarthritis, right knee",13,Diseases of the musculoskeletal system,M00-M99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+O80,Encounter for full-term uncomplicated delivery,15,"Pregnancy, childbirth and the puerperium",O00-O9A,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+O34.21,Maternal care for scar from previous cesarean delivery,15,"Pregnancy, childbirth and the puerperium",O00-O9A,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+I63.9,"Cerebral infarction, unspecified",9,Diseases of the circulatory system,I00-I99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+G81.91,"Hemiplegia, unspecified affecting right dominant side",6,Diseases of the nervous system,G00-G99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+M84.50XA,"Pathological fracture in neoplastic disease, unspecified site",13,Diseases of the musculoskeletal system,M00-M99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+I69.391,Dysphagia following cerebral infarction,9,Diseases of the circulatory system,I00-I99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+F10.20,"Alcohol dependence, uncomplicated",5,"Mental, Behavioral and Neurodevelopmental disorders",F01-F99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+F11.20,"Opioid dependence, uncomplicated",5,"Mental, Behavioral and Neurodevelopmental disorders",F01-F99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+F32.9,"Major depressive disorder, single episode, unspecified",5,"Mental, Behavioral and Neurodevelopmental disorders",F01-F99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+F20.9,"Schizophrenia, unspecified",5,"Mental, Behavioral and Neurodevelopmental disorders",F01-F99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023
+R69,"Illness, unspecified",18,"Symptoms, signs and abnormal clinical and laboratory findings",R00-R99,SYNTHETIC - FOR TESTING ONLY,2026-10-21T10:49:08.644023

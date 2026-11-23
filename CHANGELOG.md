@@ -4,6 +4,48 @@ Notable changes to this project, newest first. Versions follow the project miles
 v1 is the backend, v2 adds the web interface, v3 adds analytics, charts and reports, and
 v4 adds the model picker, accounts, the admin console and a redesigned interface.
 
+## Unreleased (proposed v4.2.0)
+
+A second dataset, Telligen's utilization management (UM) data for the first quarter of 2024,
+beside Synthea. An admin chooses which one everyone's questions use, and each dataset keeps
+its own conversations. The design is decision record 0010.
+
+### Added
+
+- The UM dataset: `python -m sql_agent.load_data --dataset um` builds `um.db` from the nine
+  files in `Backend/data/um`, as Telligen delivered them. Its catalog covers nine tables, and
+  fourteen definitions, all assumed, each check a figure from the data: denials, approval
+  rates, savings valued from the rate tables, UM fees, net savings and ROI, covered lives,
+  days per 1,000, 30-day readmissions and case management engagement.
+- Member and case manager names are blocked by the authorizer. UM's own attack catalogue
+  holds 82 cases, every one as expected; Synthea's is unchanged at 78.
+- Fourteen UM evaluation questions. The first live run on Opus 5 at high effort scored 9 of
+  14 with every value right, and led to the fix below.
+- In the admin console, a Datasets tab: each dataset's state and conversation count, which
+  one is active, and a switch that asks first. The overview names the active dataset, and
+  the dataset checks run on either dataset.
+- `GET /api/admin/datasets`, `POST /api/admin/datasets/{id}/activate` (admins only, refused
+  while a question is running or if the database is not built) and `GET /api/dataset`.
+- `--dataset` on `main.py`, `run_sql`, `load_data`, `check_semantics`, `check_security` and
+  `evaluate`, and the settings `SQL_AGENT_DATASET`, `SQL_AGENT_UM_DB_PATH` and
+  `SQL_AGENT_UM_SOURCE_DIR`.
+- Schema version 7: `conversations.dataset`. Every existing conversation becomes Synthea's
+  without a row being rewritten. Files at version 6 upgrade in place; v4.1.0 refuses version 7.
+
+### Changed
+
+- Conversations are listed, searched, opened and continued only on the active dataset.
+  Another dataset's conversation is refused with `inactive_dataset` and kept as it was, and
+  the cap of 1,000 conversations counts per dataset, so one dataset never evicts the other's.
+- The chat page names the dataset in use and offers its own example questions. A
+  conversation from a dataset that was switched off says so in a toast.
+- The agent's instructions open with each dataset's own guidance (`semantic/<dataset>/guidance.md`).
+  The core rules are the same for both. UM's guidance says the whole database is one quarter.
+- Synthea's catalog, definitions and evaluation set moved into `semantic/synthea/` and
+  `evals/synthea/`.
+- Answers, the run log, reports, health and the stream's first event name their dataset.
+- `openpyxl` is a new dependency.
+
 ## v4.1.0 — 27 October 2026
 
 Forgotten passwords are reset by email, and addresses can be confirmed. The design is

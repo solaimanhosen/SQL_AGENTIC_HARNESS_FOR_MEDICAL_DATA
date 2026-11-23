@@ -94,6 +94,8 @@ export interface Answer {
   model: string;
   /** The effort it ran at. Answers stored before effort was recorded lack it. */
   effort?: Effort | null;
+  /** The dataset it was answered from. Answers stored before datasets lack it, and are Synthea's. */
+  dataset?: string;
   elapsed_s: number;
   input_tokens: number;
   output_tokens: number;
@@ -104,6 +106,19 @@ export interface Health {
   database: boolean;
   tables: number;
   model: string;
+  as_of: string;
+  /** The dataset questions are answered from. Missing from services before datasets. */
+  dataset?: string;
+  dataset_label?: string;
+}
+
+/** The dataset questions are answered from now, which an admin chooses. */
+export interface DatasetInfo {
+  id: string;
+  label: string;
+  description: string;
+  /** Questions to offer before the first one is asked. */
+  examples: string[];
   as_of: string;
 }
 
@@ -128,6 +143,8 @@ export interface ConversationSummary {
   /** The model and effort of its latest answer, so a reopened conversation continues with them. */
   last_model?: string | null;
   last_effort?: Effort | null;
+  /** The dataset it was started on. Missing from services before datasets. */
+  dataset?: string;
 }
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';

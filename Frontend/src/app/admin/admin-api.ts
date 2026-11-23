@@ -1,7 +1,14 @@
 import { Injectable, inject } from '@angular/core';
 
 import { AgentApi } from '../api/agent-api';
-import { AdminMetrics, AdminOverview, AdminUser, JobInfo, RunRecord } from '../api/admin-types';
+import {
+  AdminDataset,
+  AdminMetrics,
+  AdminOverview,
+  AdminUser,
+  JobInfo,
+  RunRecord,
+} from '../api/admin-types';
 import { SseParser } from '../api/sse';
 
 /** One event while following a run: a line of output, or the finished record. */
@@ -90,6 +97,15 @@ export class AdminApi {
 
   resetPassword(id: string): Promise<{ temporary_password: string }> {
     return this.api.json(`/admin/users/${encodeURIComponent(id)}/reset-password`, 'POST');
+  }
+
+  datasets(): Promise<AdminDataset[]> {
+    return this.api.json('/admin/datasets', 'GET');
+  }
+
+  /** Answer everyone's questions from this dataset. Nothing is deleted. */
+  activateDataset(id: string): Promise<AdminDataset> {
+    return this.api.json(`/admin/datasets/${encodeURIComponent(id)}/activate`, 'POST');
   }
 
   settings(): Promise<{ registration_open: boolean }> {

@@ -53,6 +53,8 @@ export interface JobInfo {
 export interface AdminOverview {
   service: { started_at: string; uptime_seconds: number };
   database: { ok: boolean; tables: number; as_of: string };
+  /** The dataset everyone's questions are answered from. Missing from services before datasets. */
+  dataset?: { id: string; label: string };
   application_database: { schema_version: number };
   anthropic_key_set: boolean;
   default_model: string;
@@ -122,4 +124,20 @@ export interface AdminUser {
   last_seen_at: string | null;
   conversations: number;
   questions_this_month: number;
+}
+
+/** A dataset the service can answer from, and whether it is the one in use. */
+export interface AdminDataset {
+  id: string;
+  label: string;
+  description: string;
+  active: boolean;
+  /** Its database is built and readable, so it can be made active. */
+  available: boolean;
+  tables: number;
+  as_of: string | null;
+  /** Why it is not available, with the command that fixes it. */
+  problem: string | null;
+  /** Conversations kept on it, everyone's together. */
+  conversations: number;
 }

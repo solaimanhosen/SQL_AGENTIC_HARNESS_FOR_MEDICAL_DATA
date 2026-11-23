@@ -21,10 +21,11 @@ from langgraph.errors import GraphRecursionError
 from .answer import AnswerIssues, Draft, StructuredAnswer, check_answer, draft_from_partial, render_answer
 from .charts import Chart, resolve_charts
 from .config import Settings, load_settings
+from .datasets import Dataset, get_dataset
 from .db import ReadOnlyDatabase
 from .llm import build_chat_model
 from .prompts import build_system_prompt
-from .semantic import SemanticLayer, load_semantic_layer, resolve_as_of_date
+from .semantic import SemanticLayer, load_dataset_layer, resolve_as_of_date
 from .tools import QueryRecord, ToolBox
 
 # How many model and tool turns one question may take before it is stopped.
@@ -101,6 +102,8 @@ class AgentResult:
     """The charts asked for that could be drawn, with values read from the run."""
     effort: str | None = None
     """The effort the model ran at."""
+    dataset: str = "synthea"
+    """The dataset the question was answered from."""
 
     @property
     def successful_queries(self) -> tuple[QueryRecord, ...]:
@@ -120,16 +123,21 @@ class SqlAgent:
         self,
         settings: Settings | None = None,
         *,
+        dataset: Dataset | None = None,
         db: ReadOnlyDatabase | None = None,
         layer: SemanticLayer | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
     ) -> None:
+        """Answer questions about one dataset: `dataset`, or the settings' if it is left out."""
         self.settings = settings or load_settings()
-        self.db = db or ReadOnlyDatabase.from_settings(self.settings)
-        self.layer = layer or load_semantic_layer()
-        self.as_of = resolve_as_of_date(self.settings, self.db)
+        self.dataset = dataset or get_dataset(self.settings.dataset)
+        self.db = db or ReadOnlyDatabase.for_dataset(self.dataset, self.settings)
+        self.layer = layer or load_dataset_layer(self.dataset)
+        self.as_of = resolve_as_of_date(self.settings, self.db, self.dataset)
         self.max_steps = max_steps
-        self.system_prompt = build_system_prompt(self.layer, self.as_of, max_rows=self.db.max_rows)
+        self.system_prompt = build_system_prompt(
+            self.layer, self.as_of, max_rows=self.db.max_rows, guidance=self.dataset.guidance()
+        )
 
     def answer(
         self,
@@ -229,6 +237,7 @@ class SqlAgent:
             output_tokens=output_tokens,
             history=history,
             charts=charts,
+            dataset=self.dataset.id,
         )
 
 

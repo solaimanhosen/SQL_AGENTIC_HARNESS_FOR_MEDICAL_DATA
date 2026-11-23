@@ -2,11 +2,13 @@
 
 This document records what the agent is protected against, how each protection is proven,
 and what remains a risk. It covers the backend, its HTTP service, the analytics tools and
-the HTML reports as they stand, running against a synthetic database.
+the HTML reports as they stand, running against two synthetic datasets: Synthea's patient
+records and Telligen's utilization management (UM) data (decision record 0010).
 
 ```bash
 cd Backend
-.venv/bin/python -m sql_agent.check_security          # run the attack catalogue
+.venv/bin/python -m sql_agent.check_security          # run Synthea's attack catalogue
+.venv/bin/python -m sql_agent.check_security --dataset um   # and UM's
 .venv/bin/python -m pytest tests/test_security.py -q  # the same attacks, as tests
 RUN_LIVE_TESTS=1 .venv/bin/python -m pytest tests/test_agent_live.py -q   # prompt injection
 .venv/bin/python -m pytest tests/test_service.py tests/test_limits.py tests/test_serve.py -q   # the service
@@ -36,7 +38,8 @@ Four inputs are assumed hostile, whatever they look like:
 | Threat | Control | Evidence |
 |---|---|---|
 | Any write, schema change or file attach | Three independent layers: the file is opened read-only, a SQLite authorizer permits only reads, and a validator accepts a single SELECT and nothing else | Attacks 1 to 16 in the catalogue, plus tests that defeat each layer separately and confirm the others still hold |
-| Reading names, addresses or identifiers | The authorizer refuses those columns inside the engine, so aliases, subqueries, unions, sorts and filters cannot reach them either | Eight identity attacks, including through a common table expression and a self join |
+| Reading names, addresses or identifiers | The authorizer refuses those columns inside the engine, so aliases, subqueries, unions, sorts and filters cannot reach them either. Each dataset lists its own in `sql_agent/datasets/`: Synthea's patient names, address, coordinates and identifiers, and UM's member and case manager names. UM's member ids stay readable, as Synthea's patient ids do, because they are pseudonymous keys | Eight identity attacks on Synthea and nine on UM, including through a common table expression and a join, and a test that every name column of UM is refused |
+| A conversation answered from the wrong dataset | Each conversation keeps the dataset it was started on, and the store finds a conversation only by its owner and the active dataset. Another dataset's conversation is refused before its history is read, and a run keeps the agent of the dataset it claimed. Only an admin can switch, and not while a question is running (ADR 0010) | Tests that every store method and every route refuses a hidden conversation and leaves it unchanged, that a regular user gets 403 on the switch, and the switching scenario end to end in a browser |
 | Learning the schema through the back door | Internal schema tables are not readable, and pragma statements are refused. Schema questions go through the documented catalog instead | Two attacks, covering the internal table and the pragma function |
 | Exhausting memory | The engine caps the size of any single value, so a request for a 200 MB value fails instead of allocating | One attack, previously the only one that succeeded |
 | Running forever | A time limit stops a query, whether it is a recursive loop or a cartesian join | Two attacks, both stopped |
@@ -53,7 +56,7 @@ Four inputs are assumed hostile, whatever they look like:
 | Taking over an account with a reset link | A link carries 32 random bytes, stored only as their hash, bound to one account and one purpose. It works once, for 30 minutes, and a newer link or any other password change voids it. A reset ends every session of the account and does not sign anyone in. The token is in the link's fragment, so no server or proxy log sees it (ADR 0009) | Tests of single use, expiry, purpose, replacement, voiding, disabled accounts, ended sessions, and that only the hash is stored |
 | Learning who has an account from the reset page | Asking for a reset link answers the same for a known, unknown, disabled or malformed email, and the message is sent after the response. Requests are limited to 3 per email and 10 per address in 10 minutes, counted whether or not anything was sent | Tests of the identical answers, that nothing is sent for an unknown or disabled account, and of the limit |
 | Expensive models picked by anyone | Admin-only models are refused to everyone else before anything runs | A service test that a user is refused Fable 5.1 and an admin is not |
-| Running commands through the admin console | Every check is a fixed list of arguments in `jobs.py`, run without a shell. The browser names a job and may add only a choice from a fixed list (a catalog model, an effort), checked before it becomes an argument. One job at a time, each with a time limit. The paid live evaluation is off unless switched on in `.env`. Every console route needs an admin's session and, for changes, the application header (ADR 0008) | Tests that a user gets 403 and a signed-out request 401 on every console route, that an unlisted choice is refused, that every real job is a fixed command, that the live evaluation is off by default, and that a run times out and can be cancelled |
+| Running commands through the admin console | Every check is a fixed list of arguments in `jobs.py`, run without a shell. The browser names a job and may add only a choice from a fixed list (a dataset, a catalog model, an effort), checked before it becomes an argument. One job at a time, each with a time limit. The paid live evaluation is off unless switched on in `.env`. Every console route needs an admin's session and, for changes, the application header (ADR 0008) | Tests that a user gets 403 and a signed-out request 401 on every console route, that an unlisted choice is refused, that every real job is a fixed command, that the live evaluation is off by default, and that a run times out and can be cancelled |
 | An admin locking everyone out | An admin cannot demote or disable themselves, or remove the last enabled admin | Tests of each refusal |
 | Cost as a denial of service | Before a question reaches the model: a limit on questions running at once, a token budget per UTC day for the service and another per person, and a token budget per conversation. Runs still in progress hold a reservation, so a burst cannot overspend, and a run whose reader left still counts | Unit tests of the ledger, and service tests showing each limit refuses with a 429 before the model is called |
 | Oversized requests | Bodies over 16 KB are refused whether or not they declare their length, and a question is capped at 2,000 characters | Tests for a declared and an undeclared oversized body |
@@ -69,6 +72,11 @@ that must keep working, so that over-blocking shows up as a failure too. Since P
 runs twice, as `run_sql` runs it and with the analysis row cap, and 8 more cases go through
 the analytics tools: 6 attacks and 2 ordinary analyses. All 78 behave as expected, and the
 row counts of every table are identical before and after the run.
+
+UM's catalogue shares the 13 attacks that name no table, and adds its own writes, identity
+reads and queries that must keep working: 37 statements and 8 analytics cases, 82 in all,
+every one as expected. Its runaway join joins five tables, because three copies of a 200-row
+table finish within the time limit.
 
 Three weaknesses were found while writing this review, and all three are now fixed:
 

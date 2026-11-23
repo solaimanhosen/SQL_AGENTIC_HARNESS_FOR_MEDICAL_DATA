@@ -5,20 +5,24 @@ visit" are defined once, in files the whole team can read and review, and every 
 which definition it used. This document explains what is in those files and how to add to
 them.
 
-Two files hold the content, both under `Backend/sql_agent/semantic/`:
+Each dataset has its own folder under `Backend/sql_agent/semantic/`: `synthea/` for the
+patient records and `um/` for Telligen's utilization management data (decision record 0010).
+Three files hold its content:
 
 | File | Holds |
 |---|---|
 | `schema_catalog.yaml` | What each table means, what each column holds, how tables join, and which values a column can take. |
-| `definitions.yaml` | The shared definitions: code sets, filters, expressions and grade tables. |
+| `definitions.yaml` | The shared definitions: code sets, filters, expressions, grade tables and measures. |
+| `guidance.md` | Who the agent is for this data, and the rules that are this data's own. It opens the agent's instructions. |
 
 Run the checker after any change. It compares the catalog against the live database and
 runs every definition against the data:
 
 ```bash
 cd Backend
-.venv/bin/python -m sql_agent.check_semantics
-.venv/bin/python -m sql_agent.check_semantics --show-prompt   # see what the agent will read
+.venv/bin/python -m sql_agent.check_semantics                     # the dataset in SQL_AGENT_DATASET
+.venv/bin/python -m sql_agent.check_semantics --dataset um
+.venv/bin/python -m sql_agent.check_semantics --dataset um --show-prompt   # what the agent will read
 ```
 
 ## Why definitions are written down
@@ -85,9 +89,11 @@ agent reads these descriptions as its map of the database.
 ## The as-of date
 
 Relative windows such as "the last 12 months" count back from the latest date in the data,
-which is 2026-08-16, rather than from today. The reasoning is in
-[0002-as-of-date.md](decisions/0002-as-of-date.md). Change it with `SQL_AGENT_AS_OF_DATE`,
-which accepts `latest`, `today` or a fixed date.
+rather than from today. The reasoning is in [0002-as-of-date.md](decisions/0002-as-of-date.md).
+For Synthea that is 2026-08-16, the latest encounter, and `SQL_AGENT_AS_OF_DATE` can change it
+to `today` or a fixed date. For UM it is 2024-03-31, the last day of care in the quarter.
+Case management dates run on into May and are left out of it, since the reporting period
+ends there.
 
 ## Review with Telligen
 
@@ -102,3 +108,42 @@ Two more are worth raising, because the data disagrees with itself. Only 2 patie
 record a hemoglobin A1c in the diabetes range while 8 carry a diabetes diagnosis, and 36
 patients have a diabetes self management care plan. A cohort built from lab results, from
 diagnoses or from care plans gives three different answers to the same question.
+
+## The UM dataset
+
+Telligen's UM package is nine files for January to March 2024: 125 inpatient and 200
+outpatient review cases, avoided days, rates, ICD-10 chapters, UM fees, readmissions, case
+management and enrollment. `python -m sql_agent.load_data --dataset um` loads them, as
+delivered, into `um.db`. Member and case manager names are blocked, and member ids stay
+readable as pseudonymous keys.
+
+Its catalog's rules carry the traps found in the files:
+
+- Savings calculated by Telligen's system are null for 7 of the 17 denied cases.
+- The approved end date is the last covered night, so discharge the day after is normal.
+- Covered lives are `total_members_with_dependents` as stored, never subscribers times 2.3.
+- In `rate_tables`, inpatient rows use `review_type` and outpatient rows use `service_type`.
+  Imaging, Procedures and DME have no outpatient rate, and Home Health Care is listed as
+  Home Health Care (G0299).
+- `case_management.days_open` was counted up to the day the data was generated, in October
+  2026, and must not be used.
+
+Every UM definition is `assumed`. Where Telligen's README or Q&A states a figure, the
+definition's note says whether the files agree:
+
+| Measure | README or Q&A | The files |
+|---|---|---|
+| Inpatient approval rate | about 82% | 80.0%, with cancelled cases in the denominator (85.5% without) |
+| Outpatient approval rate | about 70% | 78.0% |
+| Completed inpatient cases | 102 | 100, so the 30-day readmission rate is 1.0% |
+| Covered lives, quarter average | 4,623 | 4,646. 4,623 is January alone |
+| Engaged in case management | about 22 | 19, with 9 rejected and 3 pending |
+| Savings without a value | about 30% | 7 of 17, or 41% |
+
+Four rules were chosen by us and need Telligen's answer:
+
+- whether the approval rate counts cancelled cases;
+- whether inpatient savings are denied days times the rate table ($96,269) or the system's
+  savings column ($51,569, with gaps);
+- how Imaging, Procedures, DME and Home Health Care are valued;
+- whether days per 1,000 is annualised (948.8) or for the quarter (237.2).

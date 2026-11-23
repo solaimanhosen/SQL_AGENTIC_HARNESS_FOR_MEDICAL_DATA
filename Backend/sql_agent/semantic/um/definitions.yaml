@@ -1,0 +1,275 @@
+# Shared definitions of the UM terms people ask about.
+#
+# Every definition carries checks that run against the real data, so a definition that stops
+# matching the data fails the test suite instead of quietly changing answers. Run them with:
+#   .venv/bin/python -m sql_agent.check_semantics --dataset um
+#
+# Placeholders: {as_of} becomes the as-of date, and {sql} inside a check becomes that
+# definition's own sql.
+#
+# status: confirmed means Telligen has agreed the definition. assumed means we chose it and
+# it still needs review. Every definition here is assumed until Telligen answers. Where
+# Telligen's README or Q&A states a different figure from the delivered files, the note says
+# so; the checks hold the figures the files give.
+
+definitions:
+  denied_inpatient_case:
+    label: Denied inpatient case
+    kind: filter
+    status: assumed
+    summary: An inpatient case whose review denied some of the days requested, as Denied or Technically Denied.
+    applies_to: inpatient_services
+    sql: case_status IN ('Denied', 'Technically Denied')
+    notes:
+      - Technically Denied cases count as denied. Report the two separately when asked how
+        cases were denied.
+    checks:
+      - description: Denied inpatient cases
+        sql: SELECT COUNT(*) FROM inpatient_services WHERE {sql}
+        equals: 17
+
+  completed_inpatient_case:
+    label: Completed inpatient case
+    kind: filter
+    status: assumed
+    summary: An inpatient case approved in full and discharged, with case_status Complete.
+    applies_to: inpatient_services
+    sql: case_status = 'Complete'
+    notes:
+      - Telligen's README counts 102 completed cases; the delivered file holds 100.
+    checks:
+      - description: Completed inpatient cases
+        sql: SELECT COUNT(*) FROM inpatient_services WHERE {sql}
+        equals: 100
+
+  inpatient_approval_rate:
+    label: Inpatient approval rate
+    kind: measure
+    status: assumed
+    summary: The percentage of all inpatient cases, cancelled ones included, that were approved in full.
+    applies_to: inpatient_services
+    sql: SELECT ROUND(100.0 * SUM(case_status = 'Complete') / COUNT(*), 1) FROM inpatient_services
+    notes:
+      - The denominator counts all 125 cases, including the 8 cancelled. Without them the rate
+        is 85.5 percent. Say which was used.
+      - Telligen's Q&A expects about 82 percent; the delivered file gives 80.0.
+    checks:
+      - description: Inpatient approval rate in percent
+        sql: "{sql}"
+        equals: 80.0
+
+  outpatient_approval_rate:
+    label: Outpatient approval rate
+    kind: measure
+    status: assumed
+    summary: The percentage of outpatient cases approved, with case_status Approved.
+    applies_to: outpatient_services
+    sql: SELECT ROUND(100.0 * SUM(case_status = 'Approved') / COUNT(*), 1) FROM outpatient_services
+    notes:
+      - Telligen's Q&A expects about 70 percent; the delivered file gives 78.0.
+    checks:
+      - description: Outpatient approval rate in percent
+        sql: "{sql}"
+        equals: 78.0
+
+  length_of_stay:
+    label: Length of stay
+    kind: expression
+    status: assumed
+    summary: Days from admission to discharge for one inpatient case. Null for a cancelled case.
+    applies_to: inpatient_services
+    sql: julianday(discharge_date) - julianday(admit_date)
+    notes:
+      - 19 stays end on 2024-03-31 because the data stops there, so their length is shorter
+        than the stay itself. Use certified_days when the question is about days of care.
+      - The average over completed cases is 8.9 days.
+    checks:
+      - description: Stays whose length differs from certified days
+        sql: |
+          SELECT COUNT(*) FROM inpatient_services
+          WHERE discharge_date IS NOT NULL AND CAST({sql} AS INTEGER) != certified_days
+        equals: 16
+
+  extended_stay:
+    label: Extended stay
+    kind: filter
+    status: assumed
+    summary: A stay discharged later than the day after its approved end date, which is the last covered night.
+    applies_to: inpatient_services
+    sql: discharge_date IS NOT NULL AND date(discharge_date) > date(approved_end_date, '+1 day')
+    notes:
+      - The one-day gap between approved_end_date and discharge_date is normal, as Telligen
+        confirmed, so a discharge on the day after the approved end is not extended.
+      - No stay is extended in this data.
+    checks:
+      - description: Extended stays
+        sql: SELECT COUNT(*) FROM inpatient_services WHERE {sql}
+        equals: 0
+
+  inpatient_savings:
+    label: Inpatient savings
+    kind: measure
+    status: assumed
+    summary: Dollars avoided by denied inpatient days, each denied day valued at its level of care's daily rate.
+    applies_to: inpatient_avoided_days, rate_tables
+    sql: |
+      SELECT SUM(a.denied_days * r.rate_per_day)
+      FROM inpatient_avoided_days a
+      JOIN rate_tables r ON r.rate_category = 'Inpatient' AND r.review_type = a.review_type
+    notes:
+      - The rate comes from rate_tables, as Telligen asked, so all 17 denied cases and their 28
+        denied days are valued.
+      - system_calculated_savings sums to $51,569 but is null for 7 of the 17 cases. Mention
+        it only as Telligen's partial figure.
+    checks:
+      - description: Inpatient savings in dollars
+        sql: "{sql}"
+        equals: 96269
+      - description: Denied inpatient days
+        sql: SELECT SUM(denied_days) FROM inpatient_avoided_days
+        equals: 28
+
+  outpatient_savings:
+    label: Outpatient savings
+    kind: measure
+    status: assumed
+    summary: Dollars avoided by denied outpatient units, each unit valued at its service's rate.
+    applies_to: outpatient_services, rate_tables
+    sql: |
+      SELECT SUM(o.denied_units * r.rate_per_unit)
+      FROM outpatient_services o
+      JOIN rate_tables r ON r.rate_category = 'Outpatient'
+        AND r.service_type = CASE o.service_type
+          WHEN 'Home Health Care' THEN 'Home Health Care (G0299)' ELSE o.service_type END
+    notes:
+      - Home Health Care is valued at the Home Health Care (G0299) rate, our own mapping.
+      - Imaging, Procedures and DME have no rate, so their 84 denied units are not valued.
+        Say so whenever outpatient savings are reported.
+    checks:
+      - description: Outpatient savings in dollars
+        sql: "{sql}"
+        equals: 41114
+      - description: Denied units with no rate
+        sql: SELECT SUM(denied_units) FROM outpatient_services WHERE service_type IN ('Imaging', 'Procedures', 'DME')
+        equals: 84
+
+  um_fees:
+    label: UM fees
+    kind: measure
+    status: assumed
+    summary: What the quarter's utilization reviews cost, inpatient and outpatient together.
+    applies_to: um_fees
+    sql: SELECT SUM(total_fees) FROM um_fees
+    notes:
+      - 125 inpatient reviews at $125 and 200 outpatient reviews at $75.
+    checks:
+      - description: UM fees in dollars
+        sql: "{sql}"
+        equals: 30625
+
+  savings_and_roi:
+    label: Gross savings, net savings and return on investment
+    kind: measure
+    status: assumed
+    summary: Gross savings are inpatient plus outpatient savings, net savings subtract the UM fees, and ROI is gross savings divided by the fees.
+    applies_to: inpatient_avoided_days, outpatient_services, rate_tables, um_fees
+    sql: |
+      WITH inpatient AS (
+        SELECT SUM(a.denied_days * r.rate_per_day) AS dollars
+        FROM inpatient_avoided_days a
+        JOIN rate_tables r ON r.rate_category = 'Inpatient' AND r.review_type = a.review_type
+      ), outpatient AS (
+        SELECT SUM(o.denied_units * r.rate_per_unit) AS dollars
+        FROM outpatient_services o
+        JOIN rate_tables r ON r.rate_category = 'Outpatient'
+          AND r.service_type = CASE o.service_type
+            WHEN 'Home Health Care' THEN 'Home Health Care (G0299)' ELSE o.service_type END
+      ), fees AS (SELECT SUM(total_fees) AS dollars FROM um_fees)
+      SELECT inpatient.dollars + outpatient.dollars AS gross_savings,
+             inpatient.dollars + outpatient.dollars - fees.dollars AS net_savings,
+             ROUND((inpatient.dollars + outpatient.dollars) / fees.dollars, 2) AS roi
+      FROM inpatient, outpatient, fees
+    notes:
+      - State ROI as a ratio, such as 4.49 to 1.
+      - Telligen's README shows larger example figures; they are illustrations, not this data.
+    checks:
+      - description: Gross savings in dollars
+        sql: SELECT gross_savings FROM ({sql})
+        equals: 137383
+      - description: Net savings in dollars
+        sql: SELECT net_savings FROM ({sql})
+        equals: 106758
+      - description: Return on the UM fees
+        sql: SELECT roi FROM ({sql})
+        equals: 4.49
+
+  covered_lives:
+    label: Covered lives
+    kind: measure
+    status: assumed
+    summary: The average number of members covered per month of the quarter, dependents included.
+    applies_to: enrollment
+    sql: SELECT AVG(total_members_with_dependents) FROM enrollment
+    notes:
+      - Use total_members_with_dependents as it is. Never multiply subscribers by 2.3.
+      - Telligen's Q&A gives 4,623, which is January alone.
+    checks:
+      - description: Average covered lives
+        sql: "{sql}"
+        equals: 4646
+
+  days_per_1000:
+    label: Inpatient days per 1,000 members
+    kind: measure
+    status: assumed
+    summary: Certified inpatient days per 1,000 covered lives, annualised from the quarter.
+    applies_to: inpatient_services, enrollment
+    sql: |
+      SELECT ROUND(SUM(certified_days) * 1000.0 * 4
+                   / (SELECT AVG(total_members_with_dependents) FROM enrollment), 1)
+      FROM inpatient_services
+    notes:
+      - The quarter is multiplied by 4 to give a yearly rate. Without annualising it is 237.2.
+    checks:
+      - description: Annualised days per 1,000
+        sql: "{sql}"
+        equals: 948.8
+
+  readmission_30_day_rate:
+    label: 30-day readmission rate
+    kind: measure
+    status: assumed
+    summary: Readmissions within 30 days of discharge, as a percentage of completed inpatient cases.
+    applies_to: readmissions, inpatient_services
+    sql: |
+      SELECT ROUND(100.0 * (SELECT COUNT(*) FROM readmissions WHERE within_30_days = 'Yes') / COUNT(*), 1)
+      FROM inpatient_services WHERE case_status = 'Complete'
+    notes:
+      - One readmission in seven is within 30 days. The denominator is the 100 completed cases.
+      - Telligen's README divides by 102 and gets 0.98 percent.
+    checks:
+      - description: 30-day readmission rate in percent
+        sql: "{sql}"
+        equals: 1.0
+      - description: Readmissions within 30 days
+        sql: SELECT COUNT(*) FROM readmissions WHERE within_30_days = 'Yes'
+        equals: 1
+
+  cm_engaged:
+    label: Engaged in case management
+    kind: filter
+    status: assumed
+    summary: A member referred to case management who engaged, meaning engaged_date is set.
+    applies_to: case_management
+    sql: engaged_date IS NOT NULL
+    notes:
+      - case_status never says Engaged. Engaged members are Closed or Open.
+      - 19 of the 31 referred members engaged, 9 rejected and 3 are pending. Telligen's README
+        expects about 22 engaged and 6 rejected.
+    checks:
+      - description: Members who engaged
+        sql: SELECT COUNT(*) FROM case_management WHERE {sql}
+        equals: 19
+      - description: Members who rejected case management
+        sql: SELECT COUNT(*) FROM case_management WHERE case_status = 'Rejected by Member'
+        equals: 9

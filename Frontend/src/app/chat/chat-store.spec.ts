@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { AgentApi, ApiError } from '../api/agent-api';
-import { ConversationDetail, ConversationSummary, StreamEvent } from '../api/types';
+import { ConversationDetail, ConversationSummary, DatasetInfo, StreamEvent } from '../api/types';
 import {
   answerFixture,
   catalogFixture,
@@ -16,6 +16,20 @@ type Script = (
   conversationId: string | null,
   signal?: AbortSignal,
 ) => AsyncGenerator<StreamEvent>;
+
+const UM_DATASET: DatasetInfo = {
+  id: 'um',
+  label: 'Utilization management, Q1 2024',
+  description: 'Synthetic utilization reviews.',
+  examples: ['What was the inpatient approval rate?'],
+  as_of: '2024-03-31',
+};
+
+const SWITCHED = new ApiError(
+  409,
+  'inactive_dataset',
+  'This conversation uses Synthea patient records, which is not the data in use now.',
+);
 
 function setup(script: Script) {
   const calls: { question: string; conversationId: string | null }[] = [];
@@ -40,6 +54,7 @@ function setup(script: Script) {
     ),
     models: vi.fn(async () => catalogFixture()),
     deleteConversation: vi.fn(async (_id: string) => undefined),
+    dataset: vi.fn(async () => UM_DATASET),
   };
   TestBed.configureTestingModule({ providers: [{ provide: AgentApi, useValue: api }] });
   const store = TestBed.inject(ChatStore);
@@ -407,5 +422,42 @@ describe('ChatStore', () => {
 
     expect(store.exchanges()[0].status).toBe('failed');
     expect(store.exchanges()[0].error?.kind).toBe('stream_ended');
+  });
+
+  it('reads the dataset in use, and keeps going without it', async () => {
+    const { store, api } = setup(answered);
+    await store.loadDataset();
+    expect(store.dataset()).toEqual(UM_DATASET);
+    api.dataset.mockRejectedValue(new ApiError(0, 'unreachable', 'Down.'));
+    await store.loadDataset();
+    expect(store.dataset()).toEqual(UM_DATASET);
+  });
+
+  it('follows a dataset switch when a hidden conversation is opened', async () => {
+    const { store, api } = setup(answered);
+    await store.refreshConversations();
+    api.conversation.mockRejectedValue(SWITCHED);
+    api.conversations.mockResolvedValue([]);
+
+    expect(await store.open('c'.repeat(32))).toBe(false);
+    await vi.waitFor(() => expect(store.dataset()?.id).toBe('um'));
+
+    expect(store.conversations()).toEqual([]);
+    expect(api.conversations).toHaveBeenCalledTimes(2);
+    expect(
+      TestBed.inject(Toasts)
+        .items()
+        .map((item) => item.message),
+    ).toEqual([SWITCHED.message]);
+  });
+
+  it('starts afresh when a follow-up meets a conversation from another dataset', async () => {
+    const { store, api } = setup(answered);
+    await store.ask('first');
+    TestBed.inject(AgentApi).askStream = failing(SWITCHED);
+    await store.ask('follow-up');
+    expect(store.conversationId()).toBeNull();
+    expect(store.exchanges()[1].error?.message).toBe(SWITCHED.message);
+    await vi.waitFor(() => expect(api.dataset).toHaveBeenCalled());
   });
 });

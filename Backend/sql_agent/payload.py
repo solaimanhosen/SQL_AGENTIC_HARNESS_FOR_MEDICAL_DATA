@@ -116,6 +116,8 @@ class AnswerOut(BaseModel):
     model: str
     effort: str | None = None
     """The effort the model ran at. Missing from answers stored before it was recorded."""
+    dataset: str = "synthea"
+    """The dataset it was answered from. Answers stored before datasets are all Synthea's."""
     elapsed_s: float
     input_tokens: int
     output_tokens: int
@@ -178,6 +180,7 @@ def answer_payload(result: AgentResult, layer: SemanticLayer, *, conversation_id
         as_of=result.as_of,
         model=result.model,
         effort=result.effort,
+        dataset=result.dataset,
         elapsed_s=round(result.elapsed_s, 2),
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,

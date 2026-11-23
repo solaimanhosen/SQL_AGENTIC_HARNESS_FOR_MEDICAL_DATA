@@ -4,7 +4,7 @@ import { Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { AgentApi, ApiError, UNREACHABLE } from '../api/agent-api';
-import { ConversationSummary, Health, StreamEvent } from '../api/types';
+import { ConversationSummary, DatasetInfo, Health, StreamEvent } from '../api/types';
 import { provideAppRouter } from '../app.config';
 import {
   answerFixture,
@@ -26,8 +26,15 @@ const HEALTH: Health = {
 function fakeApi(
   stream: () => AsyncGenerator<StreamEvent>,
   health: () => Promise<Health> = async () => HEALTH,
+  dataset?: () => Promise<DatasetInfo>,
 ) {
   return {
+    dataset: vi.fn(
+      dataset ??
+        (async () => {
+          throw new ApiError(404, 'not_found', 'A service from before datasets.');
+        }),
+    ),
     signedOut: signal(0),
     me: vi.fn(async () => userFixture()),
     authConfig: vi.fn(async () => ({ registration_open: true, google_enabled: false })),
@@ -86,6 +93,31 @@ describe('ChatPage', () => {
       button.textContent?.trim(),
     );
     expect(examples).toEqual(EXAMPLE_QUESTIONS);
+  });
+
+  it('introduces the dataset in use, with its own example questions', async () => {
+    const um: DatasetInfo = {
+      id: 'um',
+      label: 'Utilization management, Q1 2024',
+      description: 'Synthetic utilization reviews for the first quarter of 2024.',
+      examples: ['What was the inpatient approval rate?', 'What was the 30-day readmission rate?'],
+      as_of: '2024-03-31',
+    };
+    const { element } = await render(
+      fakeApi(
+        answers,
+        async () => ({ ...HEALTH, dataset: 'um', dataset_label: um.label, as_of: um.as_of }),
+        async () => um,
+      ),
+    );
+    expect(element.querySelector('.status')?.textContent).toContain(
+      'Connected · Utilization management, Q1 2024, as of 2024-03-31',
+    );
+    expect(element.querySelector('.intro .dataset')?.textContent?.trim()).toBe(um.description);
+    const examples = [...element.querySelectorAll('.example')].map((button) =>
+      button.textContent?.trim(),
+    );
+    expect(examples).toEqual(um.examples);
   });
 
   it('says plainly when the service cannot be reached, without developer commands', async () => {

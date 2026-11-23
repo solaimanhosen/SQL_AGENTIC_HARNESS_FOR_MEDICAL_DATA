@@ -6,6 +6,8 @@
 - Checks: the fixed jobs in jobs.py, started one at a time, followed live, kept as history.
 - People: list accounts, change a role, disable or enable, set a temporary password.
 - Settings: whether anyone may sign up.
+- Datasets: which datasets are built, and which one everyone's questions use. Switching
+  hides the other dataset's conversations from every list and deletes nothing.
 
 An admin sees totals and accounts, never the text of anyone's conversations.
 """
@@ -27,6 +29,7 @@ from pydantic import BaseModel, Field
 from .accounts import AccountError, AccountStore, User
 from .auth import Sessions
 from .conversations import ConversationStore
+from .datasets import DATASETS, ActiveDataset, Dataset, find_dataset
 from .jobs import JobError, JobRunner
 from .limits import SpendingLimits
 from .metrics import request_metrics, run_metrics
@@ -34,6 +37,7 @@ from .metrics import request_metrics, run_metrics
 TEMPORARY_PASSWORD_BYTES = 12  # 16 characters once encoded
 RunId = Path(pattern=r"^[0-9a-f]{16}$")
 UserId = Path(pattern=r"^[0-9a-f]{32}$")
+DatasetId = Path(pattern=r"^[a-z0-9_]{1,40}$")
 
 
 class StartRun(BaseModel):
@@ -57,9 +61,19 @@ class SelfChange(Exception):
         self.message = message
 
 
+class DatasetError(Exception):
+    """The dataset cannot be made active. `kind` is a short code for the response."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
 def admin_router(
     *,
-    agent,
+    agents,
+    active: ActiveDataset,
     accounts: AccountStore,
     conversations: ConversationStore,
     limits: SpendingLimits,
@@ -71,14 +85,41 @@ def admin_router(
     router = APIRouter(prefix="/api/admin", dependencies=[Depends(sessions.admin)])
     started = time.monotonic()
     started_at = datetime.now(timezone.utc).isoformat()
-    settings = agent.settings
+    settings = agents.settings
 
     def registration_open() -> bool:
         return accounts.registration_open(default=settings.registration_open)
 
+    def dataset_status(dataset: Dataset, counts: dict[str, int]) -> dict:
+        """Whether the dataset is built and readable, and how many conversations it keeps."""
+        status = {
+            "id": dataset.id,
+            "label": dataset.label,
+            "description": dataset.description,
+            "active": dataset.id == active.get().id,
+            "available": False,
+            "tables": 0,
+            "as_of": None,
+            "problem": None,
+            "conversations": counts.get(dataset.id, 0),
+        }
+        if not dataset.db_path(settings).exists():
+            status["problem"] = (
+                f"Its database has not been built. In Backend, run: python -m sql_agent.load_data --dataset {dataset.id}"
+            )
+            return status
+        try:
+            agent = agents.get(dataset)
+            status.update(available=True, tables=len(agent.db.table_names()), as_of=str(agent.as_of))
+        except Exception as exc:  # a broken file is reported, not raised, so the list still loads
+            status["problem"] = f"Its database could not be read: {exc}"
+        return status
+
     @router.get("/overview")
     def overview() -> dict:
         """Whether each part is up, who uses the service, and the latest check of each kind."""
+        dataset = active.get()
+        agent = agents.get(dataset)
         try:
             tables = len(agent.db.table_names())
         except Exception:
@@ -88,6 +129,7 @@ def admin_router(
         return {
             "service": {"started_at": started_at, "uptime_seconds": round(time.monotonic() - started)},
             "database": {"ok": tables > 0, "tables": tables, "as_of": str(agent.as_of)},
+            "dataset": {"id": dataset.id, "label": dataset.label},
             "application_database": {"schema_version": conversations.schema_version()},
             "anthropic_key_set": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
             "default_model": settings.model,
@@ -250,6 +292,34 @@ def admin_router(
         temporary = secrets.token_urlsafe(TEMPORARY_PASSWORD_BYTES)
         accounts.reset_password(user_id, temporary)
         return {"temporary_password": temporary}
+
+    @router.get("/datasets")
+    def list_datasets() -> list[dict]:
+        counts = conversations.counts_by_dataset()
+        return [dataset_status(dataset, counts) for dataset in DATASETS]
+
+    @router.post("/datasets/{dataset_id}/activate")
+    def activate_dataset(dataset_id: str = DatasetId) -> dict:
+        """Answer everyone's questions from this dataset, and list only its conversations.
+
+        The other dataset's conversations are kept and return when it is active again. Refused
+        while a question is being answered, so no answer lands in a conversation nobody can see.
+        """
+        dataset = find_dataset(dataset_id)
+        if dataset is None:
+            raise DatasetError("unknown_dataset", "There is no such dataset.")
+        running = limits.usage()["running"]
+        if running:
+            raise DatasetError(
+                "questions_running",
+                f"{running} {'question is' if running == 1 else 'questions are'} being answered. "
+                "Switch when they have finished.",
+            )
+        status = dataset_status(dataset, conversations.counts_by_dataset())
+        if not status["available"]:
+            raise DatasetError("dataset_unavailable", status["problem"])
+        active.set(dataset.id)
+        return {**status, "active": True}
 
     @router.get("/settings")
     def get_settings() -> dict:

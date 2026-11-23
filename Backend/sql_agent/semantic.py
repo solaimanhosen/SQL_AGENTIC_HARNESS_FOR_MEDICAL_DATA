@@ -1,8 +1,9 @@
 """The semantic layer: what the tables mean and how the shared terms are defined.
 
-Two YAML files hold the content. `semantic/schema_catalog.yaml` describes tables, columns,
-join keys and allowed values. `semantic/definitions.yaml` encodes the terms people ask
-about, such as which codes count as diabetes and what an emergency visit is.
+Two YAML files per dataset hold the content. `semantic/<dataset>/schema_catalog.yaml`
+describes tables, columns, join keys and allowed values. `semantic/<dataset>/definitions.yaml`
+encodes the terms people ask about, such as which codes count as diabetes and what an
+emergency visit is.
 
 Both are rendered into text for the agent's prompt, and both are checked against the real
 database. A definition whose numbers stop matching the data fails the test suite instead of
@@ -19,11 +20,11 @@ from pathlib import Path
 import yaml
 
 from .config import Settings
+from .datasets import SYNTHEA, Dataset
 from .db import ReadOnlyDatabase
 
-SEMANTIC_DIR = Path(__file__).parent / "semantic"
-CATALOG_PATH = SEMANTIC_DIR / "schema_catalog.yaml"
-DEFINITIONS_PATH = SEMANTIC_DIR / "definitions.yaml"
+CATALOG_PATH = SYNTHEA.catalog_path
+DEFINITIONS_PATH = SYNTHEA.definitions_path
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,8 @@ class Definition:
     name: str
     label: str
     kind: str
-    """cohort returns patient ids, filter is a WHERE predicate, expression is a value, grade_table is a banding."""
+    """cohort returns ids, filter is a WHERE predicate, expression is a value, grade_table is a banding,
+    and measure is a whole SELECT returning one figure, such as a total."""
     status: str
     """confirmed means Telligen agreed it. assumed means it still needs review."""
     summary: str
@@ -214,17 +216,22 @@ def load_semantic_layer(
     return SemanticLayer(tables=tables, definitions=definitions, rules=tuple(catalog.get("rules", ())))
 
 
-def resolve_as_of_date(settings: Settings, db: ReadOnlyDatabase) -> date:
+def load_dataset_layer(dataset: Dataset) -> SemanticLayer:
+    return load_semantic_layer(dataset.catalog_path, dataset.definitions_path)
+
+
+def resolve_as_of_date(settings: Settings, db: ReadOnlyDatabase, dataset: Dataset = SYNTHEA) -> date:
     """Return the anchor for relative time windows, following Documents/decisions/0002."""
-    if settings.as_of == "today":
+    as_of = dataset.as_of(settings)
+    if as_of == "today":
         return date.today()
-    if settings.as_of == "latest":
-        result = db.run_query("SELECT date(MAX(start)) FROM encounters")
+    if as_of == "latest":
+        result = db.run_query(dataset.latest_date_sql)
         latest = result.rows[0][0] if result.rows else None
         if not latest:
-            raise ValueError("The encounters table has no dates, so the as-of date cannot be resolved.")
+            raise ValueError(f"{dataset.label}: the data has no dates, so the as-of date cannot be resolved.")
         return date.fromisoformat(str(latest))
-    return date.fromisoformat(settings.as_of)
+    return date.fromisoformat(as_of)
 
 
 WINDOW_MONTHS = (3, 6, 12, 24)

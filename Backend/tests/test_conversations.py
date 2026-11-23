@@ -3,14 +3,17 @@ import sqlite3
 import pytest
 
 from sql_agent.agent import Turn
+from sql_agent.appdb import MIGRATIONS
 from sql_agent.conversations import (
     SCHEMA,
     SCHEMA_VERSION,
     ConversationBusy,
+    ConversationInOtherDataset,
     ConversationStore,
     NewerSchema,
     UnknownConversation,
 )
+from sql_agent.datasets import ActiveDataset
 
 
 def _turn(number: int) -> Turn:
@@ -332,3 +335,120 @@ def test_the_cap_is_per_owner_so_nobody_pushes_out_anyone_else():
     store.finish(newer, _turn(1))
     assert [s.id for s in store.list(owner="bo")] == [newer]
     assert [s.id for s in store.list(owner="ann")] == [ann]
+
+
+# Datasets. Each conversation belongs to the dataset it was started on.
+
+
+def _on(store, dataset, owner="u1", question="How many?"):
+    conversation_id, _, _ = store.begin(None, owner=owner, dataset=dataset)
+    store.finish(conversation_id, Turn(question=question, answer="Some."), answer=ANSWER, steps=STEPS)
+    return conversation_id
+
+
+def test_a_file_from_v4_1_keeps_every_conversation_as_synthea(tmp_path):
+    path = tmp_path / "conversations.db"
+    old = sqlite3.connect(path)
+    old.executescript(SCHEMA)
+    for script in MIGRATIONS[:5]:  # versions 2 to 6, what v4.1.0 wrote
+        old.executescript(script)
+    old.execute("PRAGMA user_version = 6")
+    old.execute(
+        "INSERT INTO users (id, email, created_at) VALUES ('u1', 'ann@example.org', '2026-10-01T00:00:00+00:00')"
+    )
+    for number, conversation_id in enumerate(("a" * 32, "b" * 32), start=1):
+        old.execute(
+            "INSERT INTO conversations (id, owner, title, created_at, updated_at, turn_count, pinned_at)"
+            " VALUES (?, 'u1', ?, '2026-10-01T00:00:00+00:00', ?, 1, ?)",
+            (conversation_id, f"Old {number}", f"2026-10-0{number}T00:00:00+00:00", None if number == 1 else "2026-10-03"),
+        )
+        old.execute(
+            "INSERT INTO turns VALUES (?, 1, ?, '{\"answer\": \"Eight.\"}', '[]', 'Eight.', '[]',"
+            " '2026-10-01T00:00:00+00:00', 10, 2)",
+            (conversation_id, f"Question {number}"),
+        )
+    old.commit()
+    before = old.execute("SELECT * FROM turns ORDER BY conversation_id").fetchall()
+    old.close()
+
+    store = ConversationStore(path)
+    assert store.schema_version() == SCHEMA_VERSION == 7
+    assert [summary.title for summary in store.list(owner="u1", dataset="synthea")] == ["Old 2", "Old 1"]
+    assert all(summary.dataset == "synthea" for summary in store.list(owner="u1"))
+    assert store.list(owner="u1", dataset="um") == []
+    assert store.get("b" * 32, owner="u1").summary.pinned_at == "2026-10-03"
+    store.close()
+    check = sqlite3.connect(path)
+    assert check.execute("SELECT * FROM turns ORDER BY conversation_id").fetchall() == before
+    assert check.execute("SELECT dataset, COUNT(*) FROM conversations GROUP BY dataset").fetchall() == [("synthea", 2)]
+
+
+def test_only_the_dataset_asked_for_is_listed_and_searched():
+    store = ConversationStore()
+    synthea = [_on(store, "synthea", question=f"Synthea question {n}") for n in range(5)]
+    um = [_on(store, "um", question=f"UM question {n}") for n in range(2)]
+
+    assert {summary.id for summary in store.list(owner="u1", dataset="synthea")} == set(synthea)
+    assert {summary.id for summary in store.list(owner="u1", dataset="um")} == set(um)
+    assert store.search("question", owner="u1", dataset="um") == store.list(owner="u1", dataset="um")
+    assert store.search("Synthea", owner="u1", dataset="um") == []
+    assert store.counts_by_dataset() == {"synthea": 5, "um": 2}
+    assert len(store) == 7, "nothing was removed"
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda store, cid: store.begin(cid, owner="u1", dataset="um"),
+        lambda store, cid: store.get(cid, owner="u1", dataset="um"),
+        lambda store, cid: store.rename(cid, "New", owner="u1", dataset="um"),
+        lambda store, cid: store.pin(cid, True, owner="u1", dataset="um"),
+        lambda store, cid: store.delete(cid, owner="u1", dataset="um"),
+    ],
+    ids=["begin", "get", "rename", "pin", "delete"],
+)
+def test_a_conversation_from_another_dataset_is_refused_and_kept_as_it_was(use):
+    store = ConversationStore()
+    conversation_id = _on(store, "synthea")
+    before = store.get(conversation_id, owner="u1", dataset="synthea")
+
+    with pytest.raises(ConversationInOtherDataset) as refused:
+        use(store, conversation_id)
+
+    assert refused.value.dataset == "synthea"
+    assert store.get(conversation_id, owner="u1", dataset="synthea") == before
+    store.begin(conversation_id, owner="u1", dataset="synthea")  # not left claimed
+
+
+def test_someone_elses_conversation_is_still_unknown_whatever_the_dataset():
+    store = ConversationStore()
+    conversation_id = _on(store, "synthea", owner="u1")
+    for dataset in ("synthea", "um"):
+        with pytest.raises(UnknownConversation):
+            store.get(conversation_id, owner="u2", dataset=dataset)
+
+
+def test_using_one_dataset_never_removes_the_other_datasets_conversations():
+    store = ConversationStore(max_conversations=2)
+    hidden = [_on(store, "synthea", question=f"old {n}") for n in range(2)]
+    for n in range(4):
+        _on(store, "um", question=f"new {n}")
+
+    assert {summary.id for summary in store.list(owner="u1", dataset="synthea")} == set(hidden)
+    assert len(store.list(owner="u1", dataset="um")) == 2, "the cap still holds within a dataset"
+
+
+def test_the_active_dataset_is_kept_in_the_file_and_falls_back_when_unknown(tmp_path):
+    path = tmp_path / "conversations.db"
+    store = ConversationStore(path)
+    active = ActiveDataset(store.database)
+    assert active.get().id == "synthea"
+    assert active.set("um").id == "um"
+    store.close()
+
+    reopened = ConversationStore(path)
+    assert ActiveDataset(reopened.database).get().id == "um"
+    with reopened.database.lock:
+        reopened.database.connection.execute("UPDATE app_settings SET value = 'gone' WHERE key = 'active_dataset'")
+    assert ActiveDataset(reopened.database).get().id == "synthea"
+    assert ActiveDataset(reopened.database, default="um").get().id == "um"

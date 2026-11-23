@@ -164,6 +164,17 @@ def test_every_real_job_is_a_fixed_command_without_a_shell(tmp_path, monkeypatch
     assert not by_id["evaluation_live"].enabled(), "a paid evaluation is off unless switched on"
     monkeypatch.setenv("SQL_AGENT_ADMIN_LIVE_EVAL", "1")
     assert by_id["evaluation_live"].enabled()
-    assert by_id["evaluation_live"].command({"model": "claude-haiku-5-5", "effort": "low"}, tmp_path)[-4:] == [
-        "--model", "claude-haiku-5-5", "--effort", "low"
-    ]
+    assert by_id["evaluation_live"].command(
+        {"model": "claude-haiku-5-5", "effort": "low", "dataset": "um"}, tmp_path
+    )[-6:] == ["--model", "claude-haiku-5-5", "--effort", "low", "--dataset", "um"]
+
+
+def test_the_dataset_checks_run_on_a_dataset_from_the_fixed_list(tmp_path):
+    by_id = {job.id: job for job in JOBS}
+    for job_id in ("security", "semantics", "evaluation_dry_run", "evaluation_live"):
+        (choice,) = [choice for choice in by_id[job_id].choices if choice.name == "dataset"]
+        assert choice.options == ("synthea", "um") and choice.default == "synthea"
+    assert by_id["semantics"].command({"dataset": "um"}, tmp_path)[-2:] == ["--dataset", "um"]
+    runner = JobRunner(AppDatabase(None))
+    with pytest.raises(JobError, match="not one of the dataset options"):
+        runner.start("semantics", started_by="a", choices={"dataset": "um; rm -rf /"})

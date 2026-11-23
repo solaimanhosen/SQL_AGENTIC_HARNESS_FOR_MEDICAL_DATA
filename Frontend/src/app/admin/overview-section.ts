@@ -22,15 +22,13 @@ const CHECK_LABELS: Record<string, string> = {
     @if (overview(); as data) {
       <div class="tiles">
         <section class="tile">
-          <p class="name">Patient database</p>
+          <p class="name">Dataset</p>
           <p class="value">
             <span class="state" [class.good]="data.database.ok" [class.bad]="!data.database.ok">
               {{ data.database.ok ? 'Readable' : 'Not readable' }}
             </span>
           </p>
-          <p class="detail">
-            {{ data.database.tables }} tables · data as of {{ data.database.as_of }}
-          </p>
+          <p class="detail">{{ databaseDetail(data) }}</p>
         </section>
         <section class="tile">
           <p class="name">Anthropic API key</p>
@@ -227,6 +225,12 @@ export class OverviewSection implements OnInit {
   protected readonly when = formatWhen;
 
   protected readonly uptime = computed(() => duration(this.overview()?.service.uptime_seconds));
+
+  /** "Synthea patient records · 18 tables · data as of 2026-08-16". */
+  protected databaseDetail(data: AdminOverview): string {
+    const tables = `${data.database.tables} tables · data as of ${data.database.as_of}`;
+    return data.dataset ? `${data.dataset.label} · ${tables}` : tables;
+  }
   protected readonly budgetShare = computed(() => {
     const budget = this.overview()?.budget;
     return budget

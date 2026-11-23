@@ -3,6 +3,7 @@ import { Router } from '@angular/router';
 import {
   LucideActivity,
   LucideChartColumn,
+  LucideDatabase,
   LucideGauge,
   LucideSettings,
   LucideUsers,
@@ -10,17 +11,19 @@ import {
 
 import { PageShell, PageTab } from '../ui/page-shell';
 import { ChecksSection } from './checks-section';
+import { DatasetsSection } from './datasets-section';
 import { MonitoringSection } from './monitoring-section';
 import { OverviewSection } from './overview-section';
 import { PeopleSection } from './people-section';
 import { SettingsSection } from './settings-section';
 
-export type AdminTab = 'overview' | 'checks' | 'monitoring' | 'people' | 'settings';
+export type AdminTab = 'overview' | 'checks' | 'monitoring' | 'people' | 'datasets' | 'settings';
 export const ADMIN_TABS: PageTab[] = [
   { id: 'overview', label: 'Overview', icon: LucideGauge },
   { id: 'checks', label: 'Checks', icon: LucideActivity },
   { id: 'monitoring', label: 'Monitoring', icon: LucideChartColumn },
   { id: 'people', label: 'People', icon: LucideUsers },
+  { id: 'datasets', label: 'Datasets', icon: LucideDatabase },
   { id: 'settings', label: 'Settings', icon: LucideSettings },
 ];
 
@@ -29,6 +32,7 @@ export const ADMIN_TABS: PageTab[] = [
   selector: 'app-admin-page',
   imports: [
     ChecksSection,
+    DatasetsSection,
     MonitoringSection,
     OverviewSection,
     PageShell,
@@ -46,6 +50,9 @@ export const ADMIN_TABS: PageTab[] = [
         }
         @case ('people') {
           <app-people-section />
+        }
+        @case ('datasets') {
+          <app-datasets-section />
         }
         @case ('settings') {
           <app-settings-section />

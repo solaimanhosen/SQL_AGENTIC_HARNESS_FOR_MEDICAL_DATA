@@ -37,6 +37,7 @@ import { Composer } from './composer';
 import { ExchangeView } from './exchange-view';
 import { Sidebar, SidebarMode } from './sidebar';
 
+/** Offered until the service says which dataset is in use, and by services before datasets. */
 export const EXAMPLE_QUESTIONS = [
   'How many patients have diabetes?',
   'How many diabetic patients had an emergency visit in the last 12 months?',
@@ -80,7 +81,7 @@ export class ChatPage implements OnInit {
   /** The conversation in the address, bound from the route. Undefined for a new chat. */
   readonly id = input<string>();
 
-  protected readonly examples = EXAMPLE_QUESTIONS;
+  protected readonly examples = computed(() => this.store.dataset()?.examples ?? EXAMPLE_QUESTIONS);
   protected readonly health = signal<Health | 'checking' | 'unreachable'>('checking');
   /** Whether the conversation list is drawn over the page, at phone width. */
   protected readonly menuOpen = signal(false);
@@ -159,6 +160,7 @@ export class ChatPage implements OnInit {
   }
 
   async ngOnInit(): Promise<void> {
+    void this.store.loadDataset();
     try {
       this.health.set(await this.api.health());
     } catch {

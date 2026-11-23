@@ -15,6 +15,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .datasets import DATASET_IDS, DEFAULT_DATASET
 from .models import CATALOG, VALID_EFFORTS, find_model
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -25,6 +26,8 @@ DEFAULT_EFFORT = "high"
 DEFAULT_MAX_TOKENS = 16_000
 DEFAULT_DB_PATH = "synthea.db"
 DEFAULT_CSV_DIR = "data/synthea"
+DEFAULT_UM_DB_PATH = "um.db"
+DEFAULT_UM_SOURCE_DIR = "data/um"
 DEFAULT_AS_OF = "latest"
 DEFAULT_MAX_ROWS = 200
 DEFAULT_ANALYSIS_MAX_ROWS = 100_000
@@ -56,7 +59,7 @@ class Settings:
     csv_dir: Path
     """Folder holding the Synthea CSV files that the loader reads."""
     as_of: str
-    """Anchor for relative time windows such as "last 12 months" (see Documents/decisions/0002).
+    """Anchor for Synthea's relative time windows such as "last 12 months" (see Documents/decisions/0002).
 
     "latest" means the last encounter date in the data, "today" means the real
     current date, and a YYYY-MM-DD value pins an explicit date.
@@ -92,6 +95,12 @@ class Settings:
     """The address people open the application at. Google returns them to it after sign-in."""
     registration_open: bool = True
     """Whether anyone may create an account, until an admin changes it in the application."""
+    dataset: str = DEFAULT_DATASET
+    """The dataset the command line uses, and the service's until an admin chooses one."""
+    um_db_path: Path = BACKEND_DIR / DEFAULT_UM_DB_PATH
+    """The UM dataset's database, built by python -m sql_agent.load_data --dataset um."""
+    um_source_dir: Path = BACKEND_DIR / DEFAULT_UM_SOURCE_DIR
+    """Folder holding the UM files that the loader reads."""
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -146,7 +155,17 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         secure_cookies=_parse_bool("SQL_AGENT_SECURE_COOKIES", env.get("SQL_AGENT_SECURE_COOKIES", "true")),
         public_url=_parse_public_url(env.get("SQL_AGENT_PUBLIC_URL", DEFAULT_PUBLIC_URL)),
         registration_open=_parse_registration(env.get("SQL_AGENT_REGISTRATION", "open")),
+        dataset=_parse_dataset(env.get("SQL_AGENT_DATASET", DEFAULT_DATASET)),
+        um_db_path=_resolve_path(env.get("SQL_AGENT_UM_DB_PATH", DEFAULT_UM_DB_PATH)),
+        um_source_dir=_resolve_path(env.get("SQL_AGENT_UM_SOURCE_DIR", DEFAULT_UM_SOURCE_DIR)),
     )
+
+
+def _parse_dataset(raw: str) -> str:
+    value = raw.strip().lower() or DEFAULT_DATASET
+    if value not in DATASET_IDS:
+        raise ConfigError(f"SQL_AGENT_DATASET must be one of {', '.join(DATASET_IDS)}; got {raw!r}")
+    return value
 
 
 def _parse_public_url(raw: str) -> str:

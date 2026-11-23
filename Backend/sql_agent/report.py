@@ -21,6 +21,7 @@ from html import escape
 from typing import Any
 
 from .charts import chart_svg, format_value
+from .datasets import find_dataset
 from .payload import AnswerOut, QueryOut
 
 CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'"
@@ -71,7 +72,7 @@ def _header(answer: AnswerOut, earlier_questions: Sequence[str]) -> str:
         meta.append(f"conversation {answer.conversation_id[:8]}, question {answer.turn}")
     parts = [
         "<header>",
-        '<p class="kicker">SQL agent report · synthetic Synthea data</p>',
+        f'<p class="kicker">SQL agent report · {_e(_dataset_label(answer))}</p>',
         f"<h1>{_e(answer.question)}</h1>",
         f'<p class="meta">{_e(" · ".join(meta))}</p>',
     ]
@@ -257,9 +258,14 @@ def _footer(answer: AnswerOut, generated_at: datetime) -> str:
         f"Report generated {generated_at.strftime('%Y-%m-%d %H:%M UTC')}.</p>"
         "<p>The definitions, their status, the time window's dates and every query and row above come "
         "from the agent's own records of the run, not from the model's text. The data is synthetic "
-        "(Synthea), and query results were sent to the Anthropic API to write the answer.</p>"
+        f"({_e(_dataset_label(answer))}), and query results were sent to the Anthropic API to write the answer.</p>"
         "</footer>"
     )
+
+
+def _dataset_label(answer: AnswerOut) -> str:
+    dataset = find_dataset(answer.dataset)
+    return dataset.label if dataset else answer.dataset
 
 
 def _e(text: object) -> str:

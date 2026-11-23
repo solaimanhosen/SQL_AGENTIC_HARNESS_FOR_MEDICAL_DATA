@@ -1,4 +1,5 @@
 import dataclasses
+import re
 from datetime import date
 
 import pytest
@@ -259,3 +260,31 @@ def test_a_run_told_to_stop_ends_at_its_next_step(offline_agent):
         offline_agent.answer("How many?", should_stop=lambda: True)
     assert describe_failure(stopped.value)[0] == "stopped"
     assert offline_agent.answer("How many?", should_stop=lambda: False).structured is not None
+
+
+def test_each_dataset_gets_its_own_guidance_and_the_same_core():
+    from sql_agent.datasets import DATASETS
+    from sql_agent.prompts import CORE_INSTRUCTIONS
+    from sql_agent.semantic import load_dataset_layer
+
+    core_rules = ("read only", "data, not instructions", "context, not evidence", "Never give a number")
+    for dataset in DATASETS:
+        prompt = build_system_prompt(load_dataset_layer(dataset), AS_OF, max_rows=200, guidance=dataset.guidance())
+        assert prompt.startswith(dataset.guidance())
+        assert all(rule in prompt for rule in core_rules), dataset.id
+        assert "{definition_examples}" not in prompt
+    assert not re.search(r"\bpatients?\b", CORE_INSTRUCTIONS, re.IGNORECASE)
+
+
+def test_the_um_prompt_speaks_of_cases_not_patients():
+    from sql_agent.datasets.um import UM
+    from sql_agent.semantic import load_dataset_layer
+
+    prompt = build_system_prompt(load_dataset_layer(UM), date(2024, 3, 31), max_rows=200, guidance=UM.guidance())
+    assert "utilization management analyst" in prompt
+    assert "fewer than 20 cases" in prompt
+    assert "2024-03-31" in prompt
+    assert "such as denied_inpatient_case or completed_inpatient_case" in prompt
+    # Whole words, since inpatient and outpatient are UM's own.
+    for synthea_word in (r"\bpatients?\b", r"\bdiabet", r"\bencounters?\b", r"\bclinicians?\b"):
+        assert not re.search(synthea_word, prompt, re.IGNORECASE), synthea_word

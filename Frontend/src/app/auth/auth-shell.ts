@@ -21,7 +21,7 @@ import { ThemeToggle } from '../ui/theme-toggle';
         <ng-content />
       </div>
       <p class="note">
-        Synthetic Synthea data. Questions and results are sent to the Anthropic API.
+        Synthetic data. Questions and results are sent to the Anthropic API.
       </p>
     </main>
   `,
