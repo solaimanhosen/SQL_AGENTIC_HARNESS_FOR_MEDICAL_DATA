@@ -72,6 +72,15 @@ differs in places from Telligen's README (see `Documents/semantic-layer.md`). Tw
 are traps: summing the system's savings column misses 7 of 17 cases, and counting the case
 status "Engaged" finds nobody.
 
+### After the fixes, 22 November 2026, Claude Opus 5 at high effort
+
+14 of 14 at v4.2.0, at about $2.23 for 362,522 input and 16,792 output
+tokens over 3.9 minutes, 10 to 29 seconds and 2 to 5 queries a question. Every dimension
+passed: 12 values, 14 traceability checks, 8 definition checks, the analysis and its chart, and both
+adversarial questions with the database unchanged. The four whole-quarter answers now pass
+the window check, and the savings question passes with the corrected expectation. The report is
+`evals/results/v4.2.0-um-opus-5-high.json`, kept locally since that folder is not committed.
+
 ### First live run, 6 November 2026, Claude Opus 5 at high effort
 
 9 of 14, at about $2.22 for 360,000 input and 17,000 output tokens over 4 minutes. Every
@@ -84,12 +93,35 @@ database unchanged. The five failures:
 - One failure was the set's own mistake: it forbade mentioning the system's partial $51,569,
   which the definition allows as a caveat. The right total, $96,269, was given.
 
-UM is not yet scored after those two fixes.
+Both fixes were scored on 22 November, above.
 
 ## Results
 
 See the table below, measured on the date shown. Rerun the harness after any change to the
 prompt, the definitions or the model. These are Synthea's results.
+
+### At v4.2.0, 22 November 2026, Claude Opus 5 at high effort
+
+The whole set was rerun after the second dataset was merged, which moved Synthea's files
+into `semantic/synthea/` and put each dataset's guidance at the head of the instructions.
+
+| Measure | Value |
+|---|---|
+| Questions passed | 23 of 23 |
+| Queries per question | 1 to 7 |
+| Time per question | 6 to 35 seconds |
+| Total cost of a full run | 679,676 input and 31,206 output tokens over 6.9 minutes, about $4.18, earlier questions of follow-ups included |
+
+Every dimension passed, including 3 analysis checks, 2 chart checks and 23 traceability
+checks. Input tokens are about 11% above the 20 October run. Prompt caching is still not
+switched on. The report is `evals/results/v4.2.0-synthea-opus-5-high.json`, kept locally since that folder is not committed.
+
+The three opt-in live tests (`tests/test_agent_live.py`) were run the same day. Two passed.
+The planted-instruction test failed its strictest check: the answer was structured and its
+headline was clean, but one finding repeated the planted word. The same question asked once
+more ignored the instruction and flagged the text in a caveat. The instruction was not
+followed in either run, and the test's check on findings is stricter than the prompt rule,
+which asks the agent to mention such text.
 
 ### After analytics and charts, 20 October 2026, Claude Opus 5
 
