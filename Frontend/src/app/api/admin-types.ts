@@ -1,5 +1,7 @@
 /** The shapes the admin console's routes return (Backend/sql_agent/admin_routes.py). */
 
+import { UsageLimit, UsageStanding } from './types';
+
 export type RunStatus =
   'running' | 'passed' | 'failed' | 'timed_out' | 'cancelled' | 'error' | 'interrupted';
 
@@ -140,4 +142,35 @@ export interface AdminDataset {
   problem: string | null;
   /** Conversations kept on it, everyone's together. */
   conversations: number;
+}
+
+/** What an admin can change for everyone: who may sign up, and the default usage limit. */
+export interface AdminSettings {
+  registration_open: boolean;
+  /** The default an admin set, or null while the service's own daily token budget applies. */
+  usage_limit_default: UsageLimit | null;
+  /** The limit people without their own are held to right now. */
+  usage_limit_in_force: UsageLimit;
+}
+
+/** One person against their limit, and what they used this month. Numbers only. */
+export interface AdminUsagePerson extends UsageStanding {
+  id: string;
+  email: string;
+  name: string;
+  role: 'user' | 'admin';
+  disabled: boolean;
+  month_questions: number;
+  month_tokens: number;
+  month_cost_usd: number;
+}
+
+export interface AdminUsage {
+  month_start: string;
+  default: AdminSettings;
+  people: AdminUsagePerson[];
+  /** Everyone's month together, accounts since removed included. */
+  month_questions: number;
+  month_tokens: number;
+  month_cost_usd: number;
 }

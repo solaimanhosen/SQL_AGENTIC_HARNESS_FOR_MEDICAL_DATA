@@ -99,7 +99,7 @@ export class SettingsSection implements OnInit {
   protected async toggle(open: boolean): Promise<void> {
     this.busy.set(true);
     try {
-      const settings = await this.admin.changeSettings(open);
+      const settings = await this.admin.changeSettings({ registration_open: open });
       this.open.set(settings.registration_open);
       this.status.set(
         settings.registration_open ? 'Registration is open.' : 'Registration is closed.',

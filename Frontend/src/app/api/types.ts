@@ -243,10 +243,35 @@ export interface ModelUsage {
 }
 
 /** What the signed-in person has spent: today against their budget, this month by model. */
-export interface MyUsage {
-  day: string;
-  today_tokens: number;
-  daily_budget: number | null;
+export type LimitUnit = 'usd' | 'tokens';
+export type LimitPeriod = 'day' | 'week' | 'month';
+
+/** An amount of US dollars or model tokens per calendar day, week (from Monday) or month, in UTC. */
+export interface UsageLimit {
+  unit: LimitUnit;
+  amount: number;
+  period: LimitPeriod;
+}
+
+/** Where a person stands against their limit in the period that is running. */
+export interface UsageStanding {
+  limit: UsageLimit;
+  /** True when the limit is their own, false when they follow the default. */
+  personal_limit: boolean;
+  period_start: string;
+  resets_at: string;
+  /** What finished model calls used, questions that failed or were stopped included. */
+  used_tokens: number;
+  used_cost_usd: number;
+  /** Held for questions still running, on top of the calls they have finished. */
+  held_tokens: number;
+  held_cost_usd: number;
+  /** Used with what is held, and what is left, both in the limit's unit. */
+  used: number;
+  remaining: number;
+}
+
+export interface MyUsage extends UsageStanding {
   month_start: string;
   questions: number;
   input_tokens: number;

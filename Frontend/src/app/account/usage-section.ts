@@ -1,9 +1,15 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 
 import { AgentApi } from '../api/agent-api';
-import { MyUsage } from '../api/types';
+import { LimitPeriod, MyUsage } from '../api/types';
+import { amountText, limitText, resetText, usedShare } from './limit-format';
 
 const NUMBER = new Intl.NumberFormat('en-US');
+const SO_FAR: Record<LimitPeriod, string> = {
+  day: 'Today so far',
+  week: 'This week so far',
+  month: 'This month so far',
+};
 const MONTH = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 /** "$0.0019" for a small cost, "$1.24" for a larger one, so cheap models do not read as $0.00. */
@@ -17,30 +23,58 @@ export function dollars(value: number | null): string {
   return value < 0.01 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`;
 }
 
-/** What you have spent: today against your daily budget, and this month by model. */
+/** What you have spent: this period against your limit, and this month by model. */
 @Component({
   selector: 'app-usage-section',
   template: `
-    <section class="settings-card" aria-labelledby="today-title">
-      <h2 id="today-title">Today</h2>
+    <section class="settings-card" aria-labelledby="limit-title">
+      <h2 id="limit-title">Your limit</h2>
       @if (usage(); as usage) {
         <p class="settings-lead">
-          {{ count(usage.today_tokens) }} of
-          {{ usage.daily_budget ? count(usage.daily_budget) : 'unlimited' }}
-          model tokens. Your budget resets at midnight UTC.
+          <span class="used">{{ amount(usage.used, usage.limit.unit) }}</span> of
+          <span class="limit">{{ limit(usage.limit) }}</span> used.
+          <span class="left">{{
+            usage.remaining > 0
+              ? amount(usage.remaining, usage.limit.unit) + ' left.'
+              : 'None left.'
+          }}</span>
+          <span class="reset">It resets on {{ reset(usage.resets_at) }}.</span>
         </p>
-        @if (usage.daily_budget) {
-          <div
-            class="meter"
-            role="meter"
-            aria-label="Today's budget used"
-            [attr.aria-valuenow]="usage.today_tokens"
-            aria-valuemin="0"
-            [attr.aria-valuemax]="usage.daily_budget"
-          >
-            <span [style.width.%]="share()"></span>
-          </div>
+        <div
+          class="meter"
+          [class.full]="usage.remaining <= 0"
+          role="meter"
+          aria-label="Your limit used"
+          [attr.aria-valuenow]="usage.used"
+          aria-valuemin="0"
+          [attr.aria-valuemax]="usage.limit.amount"
+          [attr.aria-valuetext]="
+            amount(usage.used, usage.limit.unit) + ' of ' + limit(usage.limit) + ' used'
+          "
+        >
+          <span [style.width.%]="share()"></span>
+        </div>
+        <p class="settings-hint note period">
+          {{ soFar[usage.limit.period] }}: {{ count(usage.used_tokens) }} tokens, about
+          {{ money(usage.used_cost_usd) }}.
+        </p>
+        @if (usage.held_tokens > 0) {
+          <p class="settings-hint held">
+            {{
+              usage.limit.unit === 'usd'
+                ? amount(usage.held_cost_usd, 'usd')
+                : amount(usage.held_tokens, 'tokens')
+            }}
+            of what is used is held for a question still running, and is released when it finishes.
+          </p>
         }
+        <p class="settings-hint source">
+          {{
+            usage.personal_limit
+              ? 'An admin set this limit for you.'
+              : 'This is the limit for everyone without their own. An admin can change it.'
+          }}
+        </p>
       } @else if (failed()) {
         <p class="settings-status error" role="alert">Your usage could not be loaded.</p>
       } @else {
@@ -85,8 +119,8 @@ export function dollars(value: number | null): string {
           <p class="settings-hint">No questions yet this month.</p>
         }
         <p class="settings-hint note">
-          Costs are estimates at each model's list price. Questions in conversations you deleted no
-          longer count here.
+          Costs are estimates at each model's list price. A question that failed or was stopped
+          counts for what it used, and deleting a conversation does not take its cost away.
         </p>
       </section>
     }
@@ -103,6 +137,18 @@ export function dollars(value: number | null): string {
       height: 100%;
       border-radius: inherit;
       background: var(--accent);
+    }
+    .meter.full span {
+      background: var(--danger);
+    }
+    .used,
+    .limit {
+      color: var(--text);
+      font-weight: var(--weight-medium);
+    }
+    /* The only two neighbours with no text between them, where the space would be dropped. */
+    .reset {
+      margin-left: var(--space-1);
     }
     .scroll {
       overflow-x: auto;
@@ -144,9 +190,13 @@ export class UsageSection implements OnInit {
   protected readonly failed = signal(false);
   protected readonly count = (value: number) => NUMBER.format(value);
   protected readonly money = dollars;
+  protected readonly soFar = SO_FAR;
+  protected readonly amount = amountText;
+  protected readonly limit = limitText;
+  protected readonly reset = resetText;
   protected readonly share = computed(() => {
     const usage = this.usage();
-    return usage?.daily_budget ? Math.min(100, (100 * usage.today_tokens) / usage.daily_budget) : 0;
+    return usage ? usedShare(usage) : 0;
   });
   protected readonly month = computed(() => {
     const usage = this.usage();

@@ -8,11 +8,14 @@ import {
   AdminDataset,
   AdminMetrics,
   AdminOverview,
+  AdminSettings,
+  AdminUsage,
+  AdminUsagePerson,
   AdminUser,
   JobInfo,
   RunRecord,
 } from '../api/admin-types';
-import { AuthUser } from '../api/types';
+import { AuthUser, UsageLimit } from '../api/types';
 import { provideAppRouter } from '../app.config';
 import { catalogFixture, userFixture } from '../testing/fixtures';
 import { AdminApi, RunEvent } from './admin-api';
@@ -175,6 +178,59 @@ const PEOPLE: AdminUser[] = [
   },
 ];
 
+const FALLBACK_LIMIT: UsageLimit = { unit: 'tokens', amount: 1_000_000, period: 'day' };
+
+/** One person's standing, by default following the default limit with a quarter of it used. */
+function standing(overrides: Partial<AdminUsagePerson>): AdminUsagePerson {
+  return {
+    id: 'b'.repeat(32),
+    email: 'bo@example.org',
+    name: '',
+    role: 'user',
+    disabled: false,
+    limit: FALLBACK_LIMIT,
+    personal_limit: false,
+    period_start: '2026-10-22T00:00:00+00:00',
+    resets_at: '2026-10-23T00:00:00+00:00',
+    used_tokens: 250_000,
+    used_cost_usd: 1.25,
+    held_tokens: 0,
+    held_cost_usd: 0,
+    used: 250_000,
+    remaining: 750_000,
+    month_questions: 9,
+    month_tokens: 300_000,
+    month_cost_usd: 1.5,
+    ...overrides,
+  };
+}
+
+const USAGE: Omit<AdminUsage, 'default' | 'people'> = {
+  month_start: '2026-10-01',
+  month_questions: 49,
+  month_tokens: 1_300_000,
+  month_cost_usd: 6.5042,
+};
+
+const USAGE_PEOPLE: AdminUsagePerson[] = [
+  standing({
+    id: ADMIN.id,
+    email: ADMIN.email,
+    name: ADMIN.name,
+    role: 'admin',
+    limit: { unit: 'usd', amount: 5, period: 'month' },
+    personal_limit: true,
+    resets_at: '2026-11-01T00:00:00+00:00',
+    used_cost_usd: 5.0042,
+    used: 5.0042,
+    remaining: 0,
+    month_questions: 40,
+    month_tokens: 1_000_000,
+    month_cost_usd: 5.0042,
+  }),
+  standing({}),
+];
+
 function datasetFixture(overrides: Partial<AdminDataset> = {}): AdminDataset {
   return {
     id: 'synthea',
@@ -218,6 +274,12 @@ function fakes(user: AuthUser = ADMIN) {
   };
   let jobs = [job('tests', { latest: run() }), job('connections')];
   let datasets = [datasetFixture(), UM_DATASET];
+  let settings: AdminSettings = {
+    registration_open: true,
+    usage_limit_default: null,
+    usage_limit_in_force: FALLBACK_LIMIT,
+  };
+  let people = USAGE_PEOPLE;
   const admin = {
     overview: vi.fn(async () => OVERVIEW),
     metrics: vi.fn(async (_days: number) => METRICS),
@@ -253,10 +315,29 @@ function fakes(user: AuthUser = ADMIN) {
       };
     }),
     users: vi.fn(async () => PEOPLE),
-    changeUser: vi.fn(async (id: string, changes: object) => ({ id, ...changes })),
+    changeUser: vi.fn(async (id: string, changes: { limit?: UsageLimit | null }) => {
+      if ('limit' in changes) {
+        // As the service does: their own limit, or the default again.
+        people = people.map((person) =>
+          person.id === id
+            ? {
+                ...person,
+                limit: changes.limit ?? settings.usage_limit_in_force,
+                personal_limit: changes.limit !== null,
+              }
+            : person,
+        );
+      }
+      return { id, ...changes };
+    }),
     resetPassword: vi.fn(async () => ({ temporary_password: 'Tmp-Pass-123456' })),
-    settings: vi.fn(async () => ({ registration_open: true })),
-    changeSettings: vi.fn(async (open: boolean) => ({ registration_open: open })),
+    settings: vi.fn(async () => settings),
+    changeSettings: vi.fn(async (changes: Partial<AdminSettings>) => {
+      settings = { ...settings, ...changes };
+      settings.usage_limit_in_force = settings.usage_limit_default ?? FALLBACK_LIMIT;
+      return settings;
+    }),
+    usage: vi.fn(async (): Promise<AdminUsage> => ({ ...USAGE, default: settings, people })),
     datasets: vi.fn(async () => datasets),
     activateDataset: vi.fn(async (id: string) => {
       datasets = datasets.map((item) => ({ ...item, active: item.id === id }));
@@ -322,6 +403,7 @@ describe('reaching the admin console', () => {
       'Checks',
       'Monitoring',
       'People',
+      'Usage',
       'Datasets',
       'Settings',
     ]);
@@ -566,6 +648,156 @@ describe('datasets', () => {
   });
 });
 
+/** Type into the limit dialog that is open, as a person would. */
+async function fillLimit(
+  harness: RouterTestingHarness,
+  { amount, unit, period }: { amount?: string; unit?: string; period?: string },
+) {
+  await settle(harness);
+  const set = (selector: string, value: string, event: string) => {
+    const field = document.querySelector('app-limit-dialog ' + selector) as HTMLInputElement;
+    field.value = value;
+    field.dispatchEvent(new Event(event));
+  };
+  if (unit !== undefined) {
+    set('#limit-unit', unit, 'change');
+  }
+  if (period !== undefined) {
+    set('#limit-period', period, 'change');
+  }
+  if (amount !== undefined) {
+    set('#limit-amount', amount, 'input');
+  }
+  await settle(harness);
+}
+
+const dialogButton = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('app-limit-dialog button')].find(
+    (button) => button.textContent?.trim() === label,
+  );
+
+describe('usage', () => {
+  it('lists everyone against their limit, with the month for all', async () => {
+    const { harness, page } = await open('/admin?tab=usage');
+    expect(page.querySelector('.tab[aria-current=page]')?.textContent?.trim()).toBe('Usage');
+    expect(page.querySelector('.in-force')?.textContent).toBe('1,000,000 tokens per day');
+    expect(page.querySelector('.source')?.textContent).toContain(
+      'SQL_AGENT_USER_DAILY_TOKEN_BUDGET',
+    );
+    expect(
+      page.querySelector('#usage-title + .settings-lead')?.textContent?.replace(/\s+/g, ' ').trim(),
+    ).toBe('October 2026: 49 questions · 1,300,000 tokens · about $6.50 across everyone.');
+
+    expect(texts(page, 'tbody .name')).toEqual(['Ada Admin', 'bo@example.org']);
+    const [mine, theirs] = [...page.querySelectorAll('tbody tr')];
+    expect(texts(mine, '.amount')).toEqual(['$5.00 per month', '$5.00', '$5.00']);
+    expect(mine.querySelector('.state')?.textContent).toBe('Own');
+    expect(mine.querySelector('[role=meter]')?.classList.contains('full')).toBe(true);
+    expect(texts(mine, '.month .detail')).toEqual(['40 questions', '1,000,000 tokens']);
+    expect(mine.querySelector('.resets')?.textContent?.trim()).toBe(
+      'Resets 1 November 2026 at 00:00 UTC',
+    );
+    expect(texts(theirs, '.amount')).toEqual([
+      '1,000,000 tokens per day',
+      '250,000 tokens',
+      '$1.50',
+    ]);
+    expect(theirs.querySelector('.state')?.textContent).toBe('Default');
+    const meter = theirs.querySelector('[role=meter]')!;
+    expect(meter.getAttribute('aria-label')).toBe('Limit used by bo@example.org');
+    expect((meter.querySelector('span') as HTMLElement).style.width).toBe('25%');
+
+    const search = page.querySelector('#usage-search') as HTMLInputElement;
+    search.value = 'ADA';
+    search.dispatchEvent(new Event('input'));
+    await settle(harness);
+    expect(texts(page, 'tbody .name')).toEqual(['Ada Admin']);
+  });
+
+  it('sets the default limit for everyone, and can go back to the budget in .env', async () => {
+    const { harness, page, admin } = await open('/admin?tab=usage');
+    (page.querySelector('.default button') as HTMLButtonElement).click();
+    await settle(harness);
+    // The form starts from what is in force, and there is nothing to remove yet.
+    expect((document.querySelector('#limit-amount') as HTMLInputElement).value).toBe('1000000');
+    expect(dialogButton('Use the budget from .env')).toBeUndefined();
+    await fillLimit(harness, { unit: 'usd', period: 'month', amount: '5' });
+    expect(document.querySelector('#limit-preview')?.textContent?.trim()).toBe('$5.00 per month');
+    dialogButton('Save')!.click();
+    await settle(harness);
+
+    expect(admin.changeSettings).toHaveBeenCalledWith({
+      usage_limit_default: { unit: 'usd', amount: 5, period: 'month' },
+    });
+    expect(page.querySelector('.in-force')?.textContent).toBe('$5.00 per month');
+    expect(page.querySelector('.source')?.textContent?.trim()).toBe('Set here by an admin.');
+    expect(document.querySelector('app-limit-dialog')).toBeNull();
+
+    (page.querySelector('.default button') as HTMLButtonElement).click();
+    await settle(harness);
+    dialogButton('Use the budget from .env')!.click();
+    await settle(harness);
+    expect(admin.changeSettings).toHaveBeenLastCalledWith({ usage_limit_default: null });
+    expect(page.querySelector('.in-force')?.textContent).toBe('1,000,000 tokens per day');
+  });
+
+  it('gives a person their own limit, and takes it back', async () => {
+    const { harness, page, admin } = await open('/admin?tab=usage');
+    const button = () =>
+      page.querySelector('tbody tr:nth-child(2) .limit button') as HTMLButtonElement;
+    expect(button().getAttribute('aria-label')).toBe('Set the limit for bo@example.org');
+    button().click();
+    await settle(harness);
+    expect(document.querySelector('#limit-dialog-title')?.textContent).toBe(
+      'Limit for bo@example.org',
+    );
+    expect(dialogButton('Follow the default')).toBeUndefined();
+    await fillLimit(harness, { unit: 'tokens', period: 'week', amount: '250000' });
+    dialogButton('Save')!.click();
+    await settle(harness);
+    const limit = { unit: 'tokens', amount: 250_000, period: 'week' };
+    expect(admin.changeUser).toHaveBeenCalledWith('b'.repeat(32), { limit });
+    expect(admin.usage).toHaveBeenCalledTimes(2);
+    expect(page.querySelector('tbody tr:nth-child(2) .state')?.textContent).toBe('Own');
+
+    button().click();
+    await settle(harness);
+    dialogButton('Follow the default')!.click();
+    await settle(harness);
+    expect(admin.changeUser).toHaveBeenLastCalledWith('b'.repeat(32), { limit: null });
+    expect(page.querySelector('tbody tr:nth-child(2) .state')?.textContent).toBe('Default');
+  });
+
+  it('will not save an amount the service would refuse, and changes nothing on Cancel', async () => {
+    const { harness, page, admin } = await open('/admin?tab=usage');
+    (page.querySelector('.default button') as HTMLButtonElement).click();
+    await fillLimit(harness, { unit: 'tokens', amount: '500' });
+    expect(document.querySelector('#limit-preview')?.textContent?.trim()).toBe(
+      'A limit in tokens is between 1,000 and 10,000,000,000.',
+    );
+    expect(dialogButton('Save')!.disabled).toBe(true);
+    await fillLimit(harness, { amount: '' });
+    expect(document.querySelector('#limit-preview')?.textContent?.trim()).toBe('Enter an amount.');
+    await fillLimit(harness, { unit: 'usd', amount: '0.005' });
+    expect(dialogButton('Save')!.disabled).toBe(true);
+
+    dialogButton('Cancel')!.click();
+    await settle(harness);
+    expect(document.querySelector('app-limit-dialog')).toBeNull();
+    expect(admin.changeSettings).not.toHaveBeenCalled();
+  });
+
+  it('shows the reason when the service refuses a limit', async () => {
+    const { harness, page, admin } = await open('/admin?tab=usage');
+    admin.changeUser.mockRejectedValueOnce(new ApiError(404, 'unknown_user', 'No such account.'));
+    (page.querySelector('tbody tr:nth-child(2) .limit button') as HTMLButtonElement).click();
+    await fillLimit(harness, { amount: '2000000' });
+    dialogButton('Save')!.click();
+    await settle(harness);
+    expect(page.querySelector('.settings-status.error')?.textContent).toBe('No such account.');
+  });
+});
+
 describe('settings', () => {
   it('closes registration', async () => {
     const { harness, page, admin } = await open('/admin?tab=settings');
@@ -573,7 +805,7 @@ describe('settings', () => {
     expect(toggle.checked).toBe(true);
     toggle.click();
     await settle(harness);
-    expect(admin.changeSettings).toHaveBeenCalledWith(false);
+    expect(admin.changeSettings).toHaveBeenCalledWith({ registration_open: false });
     expect(page.querySelector('.toggle-switch + .settings-status')?.textContent?.trim()).toBe(
       'Registration is closed.',
     );

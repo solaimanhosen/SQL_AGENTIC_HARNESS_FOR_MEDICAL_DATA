@@ -40,7 +40,11 @@
       @let stopped = item.error?.kind === 'stopped';
       <div class="card failed" [class.stopped]="stopped" [attr.role]="stopped ? 'status' : 'alert'">
         <p>{{ item.error?.message }}</p>
-        @if (item.error?.kind !== 'unauthenticated') {
+        @if (item.error?.kind === 'user_budget') {
+          <a class="usage-link" routerLink="/account" [queryParams]="{ tab: 'usage' }"
+            >See your usage</a
+          >
+        } @else if (item.error?.kind !== 'unauthenticated') {
           <button type="button" class="link" (click)="retry.emit(item.id)">
             {{ stopped ? 'Ask again' : 'Try again' }}
           </button>

@@ -1,4 +1,5 @@
 import { Component, computed, input, output } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 import { AnswerView } from './answer-view';
 import { Exchange } from './chat-store';
@@ -14,7 +15,7 @@ import { StepsPanel } from './steps-panel';
  */
 @Component({
   selector: 'app-exchange-view',
-  imports: [AnswerView, StepsPanel],
+  imports: [AnswerView, RouterLink, StepsPanel],
   templateUrl: './exchange-view.html',
   styleUrl: './exchange-view.css',
 })

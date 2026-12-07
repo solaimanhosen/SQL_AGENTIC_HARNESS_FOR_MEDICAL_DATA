@@ -87,3 +87,16 @@
 .failed p {
   margin: 0;
 }
+
+/* On a question refused or ended by the person's usage limit: asking again would not help. */
+.usage-link {
+  display: inline-block;
+  margin-top: var(--space-2);
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.usage-link:hover {
+  color: var(--accent-hover);
+}
