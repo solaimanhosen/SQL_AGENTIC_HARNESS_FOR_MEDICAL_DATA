@@ -122,12 +122,54 @@ export interface DatasetInfo {
   as_of: string;
 }
 
+/**
+ * What a step is. `turn` is one model call and what it asked for, `reasoning` a summary of
+ * the model's thinking and `note` what it wrote beside its tool calls. The rest are tool
+ * calls. `sql_result` and `sql_error` are how a result and a failure were recorded before a
+ * step carried its own outcome, and conversations stored then still hold them.
+ */
 export type StepKind =
-  'sql' | 'sql_result' | 'sql_error' | 'analysis' | 'describe_table' | 'lookup_definition';
+  | 'turn'
+  | 'reasoning'
+  | 'note'
+  | 'sql'
+  | 'sql_result'
+  | 'sql_error'
+  | 'analysis'
+  | 'describe_table'
+  | 'lookup_definition';
 
+/**
+ * One thing the agent did. It is sent when it starts and again when it changes, whole each
+ * time and with the same `id`, so the latest replaces the last. Only `kind` and `detail`
+ * are always there: steps stored before they had ids carry nothing else.
+ */
 export interface Step {
   kind: StepKind;
   detail: string;
+  id?: number;
+  status?: 'running' | 'ok' | 'error';
+  /** The tool called, and what it was called with. */
+  tool?: string;
+  input?: Record<string, unknown>;
+  /** The whole statement, for a tool that runs one. */
+  sql?: string;
+  /** The number findings cite, once the statement has succeeded. */
+  query_number?: number;
+  row_count?: number;
+  elapsed_ms?: number;
+  truncated?: boolean;
+  columns?: string[];
+  /** The first rows, with long text cut short. */
+  preview?: unknown[][];
+  error?: string;
+  /** How many attempts in a row had failed when this one started. */
+  retry?: number;
+  /** What one model call used, on a `turn` step. */
+  input_tokens?: number;
+  output_tokens?: number;
+  /** When the step started, in milliseconds from the start of the question. */
+  at_ms?: number;
 }
 
 /** A stored conversation as the sidebar lists it. */

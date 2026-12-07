@@ -130,13 +130,6 @@
 
   <app-query-list [queries]="item.queries" [fileStem]="stem()" />
 
-  @if (steps().length) {
-    <details class="panel">
-      <summary>Steps the agent took ({{ steps().length }})</summary>
-      <app-step-log [steps]="steps()" />
-    </details>
-  }
-
   <div class="foot">
     <p class="meta">{{ meta() }}</p>
     <div class="downloads">

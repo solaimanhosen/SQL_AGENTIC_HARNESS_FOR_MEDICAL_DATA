@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 
 import { AgentApi, ApiError } from '../api/agent-api';
 import { Toasts } from '../ui/toasts';
+import { mergeStep } from './steps';
 import {
   Answer,
   ConversationChanges,
@@ -297,7 +298,7 @@ export class ChatStore {
           this.conversationId.set(event.conversationId);
           turn = event.turn;
         } else if (event.type === 'step') {
-          this.patch(id, (exchange) => ({ steps: [...exchange.steps, event.step] }));
+          this.patch(id, (exchange) => ({ steps: mergeStep(exchange.steps, event.step) }));
         } else if (event.type === 'draft') {
           this.patch(id, { draft: event.draft });
         } else {

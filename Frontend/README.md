@@ -58,7 +58,8 @@ npx prettier --write "src/**/*.{ts,html,css}" # format
 | `src/app/chat/chart-scale.ts` | A chart's geometry: value range, round ticks, bar and line positions, label thinning. The report's charts in the backend follow the same rules. |
 | `src/app/chat/result-table.ts` | The rows one query returned. |
 | `src/app/chat/export.ts` | CSV and JSON building, file names, and the download and clipboard helpers. |
-| `src/app/chat/step-log.ts` | Every step the agent took, with the SQL of each query, live and afterwards. |
+| `src/app/chat/steps-panel.ts` | The Steps panel above each answer: every model call, the summaries of the model's thinking, and each tool call with its input, its SQL in full, its row count and first rows, or its error and the retry that followed. Open while the agent works, closed once the answer arrives, and left as the person set it. |
+| `src/app/chat/steps.ts` | A step as a short phrase, the count of finished queries, and how a step reported again replaces the one before. |
 | `src/app/chat/composer.ts` | The question box. Enter sends, Shift+Enter adds a line, and it grows with its text. While an answer is written, the send button becomes Stop. |
 | `src/app/ui/toasts.ts` | Short notices for failures that happen out of sight, such as a rename that could not be saved. |
 | `src/app/chat/model-picker.ts` | Two menus in the question box: the model, with its price and evaluation status, and the effort. The choice applies to the next question; a reopened conversation continues on its latest answer's model. |

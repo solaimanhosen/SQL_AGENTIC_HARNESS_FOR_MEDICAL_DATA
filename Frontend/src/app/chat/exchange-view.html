@@ -2,6 +2,8 @@
 <article class="exchange">
   <h2 class="question">{{ item.question }}</h2>
 
+  <app-steps-panel [steps]="item.steps" [working]="item.status === 'working'" />
+
   @switch (item.status) {
     @case ('working') {
       <div class="card working">
@@ -29,16 +31,10 @@
             }
           </div>
         }
-        @if (item.steps.length) {
-          <details class="panel">
-            <summary>Steps so far ({{ item.steps.length }})</summary>
-            <app-step-log [steps]="item.steps" />
-          </details>
-        }
       </div>
     }
     @case ('answered') {
-      <app-answer-view [answer]="item.answer!" [steps]="item.steps" />
+      <app-answer-view [answer]="item.answer!" />
     }
     @case ('failed') {
       @let stopped = item.error?.kind === 'stopped';

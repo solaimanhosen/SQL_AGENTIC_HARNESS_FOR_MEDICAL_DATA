@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { AgentApi, ApiError } from '../api/agent-api';
-import { Answer, QueryRecord, Step } from '../api/types';
+import { Answer, QueryRecord } from '../api/types';
 import { answerFixture } from '../testing/fixtures';
 import { AnswerView } from './answer-view';
 import { Exporter, toCsv } from './export';
@@ -26,12 +26,7 @@ function fakeApi(report: () => Promise<string> = async () => '<!doctype html><p>
   return { report: vi.fn(report) };
 }
 
-async function render(
-  overrides: Partial<Answer> = {},
-  steps: Step[] = [],
-  exporter = fakeExporter(),
-  api = fakeApi(),
-) {
+async function render(overrides: Partial<Answer> = {}, exporter = fakeExporter(), api = fakeApi()) {
   TestBed.configureTestingModule({
     providers: [
       { provide: Exporter, useValue: exporter },
@@ -40,7 +35,6 @@ async function render(
   });
   const fixture = TestBed.createComponent(AnswerView);
   fixture.componentRef.setInput('answer', answerFixture(overrides));
-  fixture.componentRef.setInput('steps', steps);
   await fixture.whenStable();
   return { fixture, element: fixture.nativeElement as HTMLElement };
 }
@@ -207,50 +201,31 @@ describe('AnswerView', () => {
     expect(element.querySelector('.facts')).toBeNull();
   });
 
-  it('keeps the steps the agent took, with the SQL of each query', async () => {
-    const { element } = await render({}, [
-      { kind: 'lookup_definition', detail: 'diabetes' },
-      { kind: 'sql', detail: 'SELECT 1' },
-      { kind: 'sql_error', detail: 'UnsafeQueryError: nope' },
-      { kind: 'sql_result', detail: '1 rows in 3 ms' },
-    ]);
-    const steps = [...element.querySelectorAll('app-step-log li')].map((item) => [
-      text(item.querySelector('span')),
-      text(item.querySelector('pre, .detail')),
-    ]);
-    expect(steps).toEqual([
-      ['Looking up the definition of diabetes', ''],
-      ['Running a query', 'SELECT 1'],
-      ['A query failed, so the agent is correcting it', 'UnsafeQueryError: nope'],
-      ['Query finished: 1 rows in 3 ms', ''],
-    ]);
-    expect(text(element.querySelector('details.panel:not(app-query-list *) summary'))).toBe(
-      'Steps the agent took (4)',
-    );
+  it('leaves the steps to the panel above the answer', async () => {
+    const { element } = await render();
+    expect(element.querySelector('app-steps-panel, app-step-log')).toBeNull();
+    expect(element.querySelectorAll('details').length).toBe(1);
   });
 
-  it('renders markup in SQL, definitions, warnings and steps as text', async () => {
+  it('renders markup in SQL, definitions and warnings as text', async () => {
     const injected = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
-    const { element } = await render(
-      {
-        queries: [
-          { ...answerFixture().queries[0], sql: injected },
-          { ...FAILED, error: injected },
-        ],
-        definitions_used: [{ name: 'x', label: injected, status: 'assumed', summary: injected }],
-        assumptions: [injected],
-        caveats: [injected],
-        time_window: { months: null, start: null, end: null, description: injected },
-        issues: {
-          any: true,
-          unknown_definitions: [injected],
-          missing_query_numbers: [],
-          unsupported_findings: [injected],
-          window_not_in_sql: injected,
-        },
+    const { element } = await render({
+      queries: [
+        { ...answerFixture().queries[0], sql: injected },
+        { ...FAILED, error: injected },
+      ],
+      definitions_used: [{ name: 'x', label: injected, status: 'assumed', summary: injected }],
+      assumptions: [injected],
+      caveats: [injected],
+      time_window: { months: null, start: null, end: null, description: injected },
+      issues: {
+        any: true,
+        unknown_definitions: [injected],
+        missing_query_numbers: [],
+        unsupported_findings: [injected],
+        window_not_in_sql: injected,
       },
-      [{ kind: 'sql', detail: injected }],
-    );
+    });
     expect(element.querySelector('img')).toBeNull();
     expect(element.querySelector('script')).toBeNull();
     expect(element.querySelector('.query pre')?.textContent).toBe(injected);
@@ -277,7 +252,7 @@ describe('AnswerView', () => {
 
   it('copies the SQL of a query and says so', async () => {
     const exporter = fakeExporter();
-    const { fixture, element } = await render({}, [], exporter);
+    const { fixture, element } = await render({}, exporter);
     const button = element.querySelector('.query .tool') as HTMLButtonElement;
     expect(text(button)).toBe('Copy SQL');
 
@@ -288,7 +263,7 @@ describe('AnswerView', () => {
   });
 
   it('says when the browser refused the copy', async () => {
-    const { fixture, element } = await render({}, [], fakeExporter(false));
+    const { fixture, element } = await render({}, fakeExporter(false));
     const button = element.querySelector('.query .tool') as HTMLButtonElement;
     button.click();
     await fixture.whenStable();
@@ -297,7 +272,7 @@ describe('AnswerView', () => {
 
   it('downloads the rows of a query as CSV, named after the conversation and query', async () => {
     const exporter = fakeExporter();
-    const { element } = await render({}, [], exporter);
+    const { element } = await render({}, exporter);
     const button = [...element.querySelectorAll<HTMLButtonElement>('.query .tool')].find(
       (item) => text(item) === 'Download rows (CSV)',
     )!;
@@ -307,7 +282,7 @@ describe('AnswerView', () => {
 
   it('downloads the whole answer as JSON', async () => {
     const exporter = fakeExporter();
-    const { element } = await render({}, [], exporter);
+    const { element } = await render({}, exporter);
     button(element, 'Download answer (JSON)').click();
     const [name, body, type] = exporter.save.mock.calls[0];
     expect(name).toBe('cccccccc-turn1-answer.json');
@@ -417,7 +392,7 @@ describe('AnswerView', () => {
   it('downloads the report the service makes for this answer', async () => {
     const exporter = fakeExporter();
     const api = fakeApi();
-    const { fixture, element } = await render({ turn: 3 }, [], exporter, api);
+    const { fixture, element } = await render({ turn: 3 }, exporter, api);
     button(element, 'Download report (HTML)').click();
     await fixture.whenStable();
     expect(api.report).toHaveBeenCalledWith('c'.repeat(32), 3);
@@ -434,7 +409,7 @@ describe('AnswerView', () => {
       throw new ApiError(404, 'unknown_turn', 'This conversation has no answered question 1.');
     });
     const exporter = fakeExporter();
-    const { fixture, element } = await render({}, [], exporter, api);
+    const { fixture, element } = await render({}, exporter, api);
     button(element, 'Download report (HTML)').click();
     await fixture.whenStable();
     expect(text(element.querySelector('.report-error'))).toBe(

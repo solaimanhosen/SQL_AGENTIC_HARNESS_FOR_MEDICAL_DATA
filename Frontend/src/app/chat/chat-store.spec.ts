@@ -94,6 +94,31 @@ describe('ChatStore', () => {
     expect(second.status).toBe('answered');
   });
 
+  it('keeps a step once however many times it is reported', async () => {
+    const running = { id: 2, kind: 'sql' as const, detail: 'SELECT 1', status: 'running' as const };
+    const { store } = setup(async function* (question) {
+      yield { type: 'conversation', conversationId: 'c'.repeat(32), turn: 1 };
+      yield {
+        type: 'step',
+        step: { id: 1, kind: 'reasoning', detail: 'Count', status: 'running' },
+      };
+      yield {
+        type: 'step',
+        step: { id: 1, kind: 'reasoning', detail: 'Count them.', status: 'ok' },
+      };
+      yield { type: 'step', step: running };
+      yield { type: 'step', step: { ...running, status: 'ok', row_count: 1, query_number: 1 } };
+      yield { type: 'answer', answer: answerFixture({ question }) };
+    });
+
+    await store.ask('How many have diabetes?');
+
+    expect(store.exchanges()[0].steps).toEqual([
+      { id: 1, kind: 'reasoning', detail: 'Count them.', status: 'ok' },
+      { id: 2, kind: 'sql', detail: 'SELECT 1', status: 'ok', row_count: 1, query_number: 1 },
+    ]);
+  });
+
   it('shows the answer as a draft while it is written, then replaces it', async () => {
     let release!: () => void;
     const { store } = setup(async function* (question) {
