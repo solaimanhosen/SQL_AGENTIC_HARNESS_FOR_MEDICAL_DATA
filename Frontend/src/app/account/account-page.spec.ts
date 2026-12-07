@@ -428,16 +428,19 @@ describe('wording for limits', () => {
 });
 
 describe('the profile menu', () => {
-  it('opens the account settings', async () => {
-    const { harness } = await open(fakeApi(), '/account?tab=usage');
-    (document.querySelector('app-profile-menu button') as HTMLButtonElement).click();
+  it('stays in the header here, where there is no sidebar, and opens Settings', async () => {
+    const { harness, page } = await open(fakeApi(), '/account?tab=usage');
+    const avatar = document.querySelector('app-profile-menu button') as HTMLButtonElement;
+    expect(avatar.classList.contains('avatar-button')).toBe(true);
+    expect(page.querySelector('.who-name')).toBeNull();
+    avatar.click();
     await settle(harness);
     const item = [...document.querySelectorAll<HTMLButtonElement>('.profile .menu-item')].find(
-      (button) => button.textContent?.trim() === 'Account settings',
+      (button) => button.textContent?.trim() === 'Settings',
     )!;
     item.click();
     await settle(harness);
-    expect(TestBed.inject(Router).url).toBe('/account');
+    expect(TestBed.inject(Router).url).toBe('/account?tab=preferences');
   });
 });
 

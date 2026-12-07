@@ -390,9 +390,10 @@ describe('reaching the admin console', () => {
     (page.querySelector('app-profile-menu button') as HTMLButtonElement).click();
     await settle(harness);
     expect(texts(document, '.profile .menu-item')).toEqual([
-      'Account settings',
-      'Admin console',
-      'Sign out',
+      'Settings',
+      'Usage',
+      'Admin',
+      'Log out',
     ]);
   });
 

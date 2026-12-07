@@ -279,3 +279,15 @@ li.active .more,
   outline: 3px solid var(--focus-ring);
   outline-offset: 0;
 }
+
+/* The foot of the sidebar: who is signed in, pushed to the bottom whatever is above it. */
+.account {
+  margin-top: auto;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+:host(.mode-rail) .account {
+  padding-top: 0;
+  border-top: 0;
+}

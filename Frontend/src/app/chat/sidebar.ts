@@ -29,6 +29,7 @@ import {
 
 import { ConversationSummary } from '../api/types';
 import { Confirm } from '../ui/confirm-dialog';
+import { ProfileMenu } from '../ui/profile-menu';
 import { storageOf } from '../ui/theme';
 import { partition } from './sections';
 
@@ -48,8 +49,9 @@ type Expanded = Record<SectionName, boolean>;
 const SECTIONS_KEY = 'sql-agent.sections';
 
 /**
- * The conversation list: New chat, search, and the Pinned, Recents and All chats sections.
- * Its toggle stays at the same top-left spot whether it is open or a rail. Titles come from
+ * The conversation list: New chat, search, and the Pinned, Recents and All chats sections,
+ * with the signed-in person's entry at its foot. Its toggle stays at the same top-left spot
+ * whether it is open or a rail. Titles come from
  * what users typed, so they are rendered as text like everything else.
  */
 @Component({
@@ -70,6 +72,7 @@ const SECTIONS_KEY = 'sql-agent.sections';
     LucideTrash,
     LucideX,
     NgTemplateOutlet,
+    ProfileMenu,
   ],
   templateUrl: './sidebar.html',
   styleUrl: './sidebar.css',

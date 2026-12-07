@@ -30,7 +30,6 @@ import {
   saveLayout,
 } from '../sidebar-layout';
 import { Auth } from '../auth/auth';
-import { ProfileMenu } from '../ui/profile-menu';
 import { ThemeToggle } from '../ui/theme-toggle';
 import { storageOf } from '../ui/theme';
 import { ChatStore } from './chat-store';
@@ -55,15 +54,7 @@ export const CONVERSATION_ID = /^[0-9a-f]{32}$/;
  */
 @Component({
   selector: 'app-chat-page',
-  imports: [
-    CdkTrapFocus,
-    Composer,
-    ExchangeView,
-    LucidePanelLeft,
-    ProfileMenu,
-    Sidebar,
-    ThemeToggle,
-  ],
+  imports: [CdkTrapFocus, Composer, ExchangeView, LucidePanelLeft, Sidebar, ThemeToggle],
   templateUrl: './chat-page.html',
   styleUrl: './chat-page.css',
   host: {
@@ -262,7 +253,9 @@ export class ChatPage implements OnInit {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       this.openSearch();
-    } else if (event.key === 'Escape' && this.drawerOpen()) {
+    } else if (event.key === 'Escape' && this.drawerOpen() && !event.defaultPrevented) {
+      // A menu open inside the drawer takes Escape for itself, and marks it handled: it
+      // closes, and the drawer stays for the next press.
       this.closeDrawer();
     }
   }

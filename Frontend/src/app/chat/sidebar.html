@@ -151,6 +151,14 @@
   </nav>
 }
 
+<!-- Outside the modes above, so it is there on the rail too, as the avatar alone. -->
+<div class="account">
+  <app-profile-menu
+    [variant]="mode() === 'rail' ? 'avatar' : 'row'"
+    [placement]="mode() === 'rail' ? 'beside' : 'above'"
+  />
+</div>
+
 <ng-template #section let-name="name" let-label="label" let-items="items">
   <section class="section">
     <h2 class="label">
