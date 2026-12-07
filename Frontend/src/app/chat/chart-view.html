@@ -4,14 +4,18 @@
   <figcaption>
     <span class="title">{{ item.title }}</span>
     @if (item.query_number > 0) {
-      <button
-        type="button"
-        class="chip cite"
-        title="Show the query and the table this chart was drawn from"
-        (click)="source.emit(item.query_number)"
-      >
-        Query {{ item.query_number }}
-      </button>
+      @if (linked()) {
+        <button
+          type="button"
+          class="chip cite"
+          title="Show the query and the table this chart was drawn from"
+          (click)="source.emit(item.query_number)"
+        >
+          Query {{ item.query_number }}
+        </button>
+      } @else {
+        <span class="chip cite">Query {{ item.query_number }}</span>
+      }
     }
   </figcaption>
 

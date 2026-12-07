@@ -16,7 +16,7 @@ import { AdminApi } from './admin-api';
         can always sign in. Close it before the service is reachable from the internet.
       </p>
       @if (open() !== null) {
-        <label class="switch">
+        <label class="toggle-switch">
           <input
             type="checkbox"
             role="switch"
@@ -54,49 +54,6 @@ import { AdminApi } from './admin-api';
     </section>
   `,
   styles: `
-    .switch {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--space-3);
-      font-size: var(--text-sm);
-      cursor: pointer;
-    }
-    .switch input {
-      position: absolute;
-      opacity: 0;
-    }
-    .track {
-      position: relative;
-      width: 2.25rem;
-      height: 1.25rem;
-      border-radius: var(--radius-full);
-      background: var(--border-strong);
-      transition: background var(--duration-fast) var(--ease);
-    }
-    .thumb {
-      position: absolute;
-      top: 0.125rem;
-      left: 0.125rem;
-      width: 1rem;
-      height: 1rem;
-      border-radius: var(--radius-full);
-      background: var(--surface);
-      box-shadow: var(--shadow-1);
-      transition: transform var(--duration-fast) var(--ease);
-    }
-    .switch input:checked + .track {
-      background: var(--accent);
-    }
-    .switch input:checked + .track .thumb {
-      transform: translateX(1rem);
-    }
-    .switch input:focus-visible + .track {
-      outline: 2px solid var(--focus-ring);
-      outline-offset: 2px;
-    }
-    .switch + .settings-status {
-      margin-top: var(--space-3);
-    }
     .facts {
       display: grid;
       gap: var(--space-3);

@@ -569,12 +569,12 @@ describe('datasets', () => {
 describe('settings', () => {
   it('closes registration', async () => {
     const { harness, page, admin } = await open('/admin?tab=settings');
-    const toggle = page.querySelector('.switch input') as HTMLInputElement;
+    const toggle = page.querySelector('.toggle-switch input') as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     toggle.click();
     await settle(harness);
     expect(admin.changeSettings).toHaveBeenCalledWith(false);
-    expect(page.querySelector('.switch + .settings-status')?.textContent?.trim()).toBe(
+    expect(page.querySelector('.toggle-switch + .settings-status')?.textContent?.trim()).toBe(
       'Registration is closed.',
     );
   });

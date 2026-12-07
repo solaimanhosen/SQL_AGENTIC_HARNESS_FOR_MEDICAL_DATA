@@ -29,6 +29,7 @@ import {
   maxWidth,
   saveLayout,
 } from '../sidebar-layout';
+import { Auth } from '../auth/auth';
 import { ProfileMenu } from '../ui/profile-menu';
 import { ThemeToggle } from '../ui/theme-toggle';
 import { storageOf } from '../ui/theme';
@@ -75,6 +76,9 @@ export const CONVERSATION_ID = /^[0-9a-f]{32}$/;
 export class ChatPage implements OnInit {
   protected readonly store = inject(ChatStore);
   private readonly api = inject(AgentApi);
+  private readonly auth = inject(Auth);
+  /** The signed-in person's choice, or their role's default, as the service gives it. */
+  protected readonly showCaveats = computed(() => this.auth.user()?.show_caveats ?? true);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
 

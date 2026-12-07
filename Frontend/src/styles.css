@@ -558,6 +558,63 @@ button.chip:hover:not(:disabled) {
   color: var(--danger);
 }
 
+/* An on/off switch: a label holding a checkbox with role="switch", a track and its text. */
+.toggle-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.toggle-switch input {
+  position: absolute;
+  opacity: 0;
+}
+
+.toggle-switch .track {
+  position: relative;
+  flex: none;
+  width: 2.25rem;
+  height: 1.25rem;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  transition: background var(--duration-fast) var(--ease);
+}
+
+.toggle-switch .thumb {
+  position: absolute;
+  top: 0.125rem;
+  left: 0.125rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--duration-fast) var(--ease);
+}
+
+.toggle-switch input:checked + .track {
+  background: var(--accent);
+}
+
+.toggle-switch input:checked + .track .thumb {
+  transform: translateX(1rem);
+}
+
+.toggle-switch input:focus-visible + .track {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.toggle-switch input:disabled + .track {
+  opacity: 0.6;
+}
+
+.toggle-switch + .settings-status {
+  margin-top: var(--space-3);
+}
+
 /* A placeholder while something loads. It shimmers unless motion is reduced. */
 .skeleton {
   border-radius: var(--radius-md);

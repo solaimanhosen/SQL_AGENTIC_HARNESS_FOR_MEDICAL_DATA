@@ -108,6 +108,61 @@ describe('AnswerView', () => {
     expect(empty.element.querySelector('.assumptions')).toBeNull();
   });
 
+  it('shows the short answer when the setting is off, and everything again when it is on', async () => {
+    const { fixture, element } = await render({
+      assumptions: ['Sick means any active condition.'],
+      issues: {
+        any: true,
+        unknown_definitions: [],
+        missing_query_numbers: [9],
+        unsupported_findings: [],
+        window_not_in_sql: null,
+      },
+    });
+    expect(element.querySelector('.definitions')).not.toBeNull();
+    expect(element.querySelector('app-query-list')).not.toBeNull();
+    expect(element.querySelector('.findings button.cite')).not.toBeNull();
+
+    fixture.componentRef.setInput('showCaveats', false);
+    await fixture.whenStable();
+
+    for (const gone of ['.assumptions', '.caveats', '.definitions', 'app-query-list']) {
+      expect(element.querySelector(gone), gone).toBeNull();
+    }
+    const shown = text(element);
+    for (const words of [
+      'Sick means any active condition.',
+      'Small cohort.',
+      'Definitions used',
+      'Assumed, not yet confirmed',
+      'SQL that produced this answer',
+    ]) {
+      expect(shown).not.toContain(words);
+    }
+    // No hint that something was left out.
+    expect(shown).not.toMatch(/hidden|switched off|caveat|assumption/i);
+    // The headline, the findings, the time window, the warnings and the run's totals stay.
+    expect(element.querySelector('.headline')?.textContent).toBe('Eight patients have diabetes.');
+    expect(text(element.querySelector('.facts'))).toContain('As-of date');
+    expect(text(element.querySelector('section.warning'))).toContain(
+      'Cited query numbers that did not run: 9',
+    );
+    expect(text(element.querySelector('.meta'))).toContain('1 query');
+    // A finding still names its query, as a label: there is no panel for a button to open.
+    expect(element.querySelector('.findings button')).toBeNull();
+    expect(text(element.querySelector('.findings span.cite'))).toBe('Query 1');
+    expect(element.querySelectorAll('.downloads button').length).toBe(2);
+
+    // Switched back on, it all returns from the same answer, with no new request.
+    fixture.componentRef.setInput('showCaveats', true);
+    await fixture.whenStable();
+    expect(text(element.querySelector('.caveats'))).toContain('Small cohort.');
+    expect(text(element.querySelector('.assumptions'))).toContain('Sick means');
+    expect(text(element.querySelector('.definitions'))).toContain('Definitions used');
+    expect(element.querySelector('app-query-list')).not.toBeNull();
+    expect(element.querySelector('.findings button.cite')).not.toBeNull();
+  });
+
   it('keeps the SQL closed until asked, then shows each query that ran', async () => {
     const { fixture, element } = await render();
     const panel = element.querySelector('app-query-list details') as HTMLDetailsElement;

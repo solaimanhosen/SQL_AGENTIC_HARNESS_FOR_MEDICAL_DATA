@@ -203,6 +203,12 @@ export interface AuthUser {
   email_verified: boolean;
   default_model: string | null;
   default_effort: Effort | null;
+  /**
+   * Whether answers show their assumptions and caveats, and with them the definitions used and
+   * the SQL panel: this person's own choice, or their role's default until they make one
+   * (shown to an admin, not to a user).
+   */
+  show_caveats: boolean;
 }
 
 /** What the account page may change. Fields left out stay as they are. */
@@ -211,6 +217,8 @@ export interface AccountChanges {
   /** null clears the default, so new chats start on the service's. */
   default_model?: string | null;
   default_effort?: Effort | null;
+  /** null hands the choice back to the role's default. */
+  show_caveats?: boolean | null;
 }
 
 /** One signed-in browser or device. */

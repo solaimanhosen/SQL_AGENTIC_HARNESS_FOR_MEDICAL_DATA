@@ -20,6 +20,8 @@ import { StepsPanel } from './steps-panel';
 })
 export class ExchangeView {
   readonly exchange = input.required<Exchange>();
+  /** The person's "Show caveats & assumptions" setting, which the answer view explains. */
+  readonly showCaveats = input(true);
   readonly retry = output<number>();
 
   protected readonly latestStep = computed(() => {

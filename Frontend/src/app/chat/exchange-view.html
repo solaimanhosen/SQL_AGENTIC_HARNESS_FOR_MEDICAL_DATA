@@ -34,7 +34,7 @@
       </div>
     }
     @case ('answered') {
-      <app-answer-view [answer]="item.answer!" />
+      <app-answer-view [answer]="item.answer!" [showCaveats]="showCaveats()" />
     }
     @case ('failed') {
       @let stopped = item.error?.kind === 'stopped';

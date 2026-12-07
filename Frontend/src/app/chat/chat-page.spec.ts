@@ -6,6 +6,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { AgentApi, ApiError, UNREACHABLE } from '../api/agent-api';
 import { ConversationSummary, DatasetInfo, Health, StreamEvent } from '../api/types';
 import { provideAppRouter } from '../app.config';
+import { Auth } from '../auth/auth';
 import {
   answerFixture,
   catalogFixture,
@@ -153,6 +154,30 @@ describe('ChatPage', () => {
     expect(element.querySelector('.findings li')?.textContent).toContain('Query 1');
     expect(element.querySelector('.caveats')?.textContent).toContain('Small cohort.');
     expect(element.querySelector('.meta')?.textContent).toContain('1 query');
+  });
+
+  it('leaves caveats out of the answer for a person who has them switched off', async () => {
+    const api = fakeApi(answers);
+    api.me.mockResolvedValue(userFixture({ show_caveats: false }));
+    const { fixture, element } = await render(api);
+
+    (element.querySelector('.example') as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    expect(element.querySelector('.headline')?.textContent).toBe('Eight patients have diabetes.');
+    expect(element.querySelector('.caveats')).toBeNull();
+    expect(element.querySelector('.definitions')).toBeNull();
+    expect(element.querySelector('app-query-list')).toBeNull();
+    expect(element.querySelector('main')?.textContent).not.toContain('Small cohort.');
+    expect(element.querySelector('.findings .cite')?.textContent?.trim()).toBe('Query 1');
+
+    // Switched on in Settings, the answer already on the page shows them, with nothing asked again.
+    TestBed.inject(Auth).user.set(userFixture({ show_caveats: true }));
+    await fixture.whenStable();
+    expect(element.querySelector('.caveats')?.textContent).toContain('Small cohort.');
+    expect(element.querySelector('.definitions')).not.toBeNull();
+    expect(element.querySelector('app-query-list')).not.toBeNull();
+    expect(api.askStream).toHaveBeenCalledTimes(1);
   });
 
   it('renders text from the data as text, never as HTML', async () => {

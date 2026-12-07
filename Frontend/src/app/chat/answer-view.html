@@ -11,7 +11,9 @@
             <li>
               {{ finding.statement }}
               @for (number of finding.query_numbers; track number) {
-                @if (ran(number)) {
+                @if (ran(number) && !showCaveats()) {
+                  <span class="chip cite">Query {{ number }}</span>
+                } @else if (ran(number)) {
                   <button
                     type="button"
                     class="chip cite"
@@ -33,7 +35,7 @@
     }
 
     @for (chart of item.charts ?? []; track $index) {
-      <app-chart-view [chart]="chart" (source)="showQuery($event)" />
+      <app-chart-view [chart]="chart" [linked]="showCaveats()" (source)="showQuery($event)" />
     }
 
     <dl class="facts">
@@ -47,7 +49,7 @@
       </div>
     </dl>
 
-    @if (item.definitions_used.length) {
+    @if (showCaveats() && item.definitions_used.length) {
       <section class="definitions">
         <h3>Definitions used</h3>
         <ul>
@@ -73,7 +75,7 @@
       </section>
     }
 
-    @if (item.assumptions.length) {
+    @if (showCaveats() && item.assumptions.length) {
       <section class="assumptions">
         <h3>Assumptions</h3>
         <ul>
@@ -84,7 +86,7 @@
       </section>
     }
 
-    @if (item.caveats.length) {
+    @if (showCaveats() && item.caveats.length) {
       <section class="caveats">
         <h3>Caveats</h3>
         <ul>
@@ -128,7 +130,9 @@
     </section>
   }
 
-  <app-query-list [queries]="item.queries" [fileStem]="stem()" />
+  @if (showCaveats()) {
+    <app-query-list [queries]="item.queries" [fileStem]="stem()" />
+  }
 
   <div class="foot">
     <p class="meta">{{ meta() }}</p>

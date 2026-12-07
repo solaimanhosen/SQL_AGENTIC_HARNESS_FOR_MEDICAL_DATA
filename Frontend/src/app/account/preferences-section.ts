@@ -14,8 +14,9 @@ const THEME_LABELS: Record<ThemeChoice, string> = {
 };
 
 /**
- * Where a new chat starts, and the theme. The default model is kept with the account, so it
- * follows the person to any browser; the theme belongs to this browser.
+ * Where a new chat starts, whether answers show their assumptions and caveats, and the theme.
+ * The first two are kept with the account, so they follow the person to any browser; the
+ * theme belongs to this browser.
  */
 @Component({
   selector: 'app-preferences-section',
@@ -77,6 +78,37 @@ const THEME_LABELS: Record<ThemeChoice, string> = {
         </form>
       } @else {
         <p class="settings-hint">The models on offer could not be loaded.</p>
+      }
+    </section>
+
+    <section class="settings-card" aria-labelledby="caveats-title">
+      <h2 id="caveats-title">Caveats and assumptions</h2>
+      <p class="settings-lead">
+        With this off, an answer is its headline, findings, charts and time window. Its assumptions
+        and caveats, the definitions it used and its SQL panel are left out, and the HTML report
+        leaves out the first three. Warnings about figures that could not be traced to a query are
+        always shown.
+      </p>
+      <label class="toggle-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          [checked]="showCaveats()"
+          [disabled]="savingCaveats()"
+          (change)="setCaveats($any($event.target))"
+        />
+        <span class="track" aria-hidden="true"><span class="thumb"></span></span>
+        <span>Show caveats &amp; assumptions</span>
+      </label>
+      @if (caveatsStatus(); as text) {
+        <p
+          class="settings-status"
+          [class.ok]="!caveatsFailed()"
+          [class.error]="caveatsFailed()"
+          role="status"
+        >
+          {{ text }}
+        </p>
       }
     </section>
 
@@ -166,6 +198,12 @@ export class PreferencesSection implements OnInit {
   protected readonly status = signal<string | null>(null);
   protected readonly failed = signal(false);
 
+  /** As the service gives it: the person's own choice, or their role's default. */
+  protected readonly showCaveats = computed(() => this.auth.user()?.show_caveats ?? true);
+  protected readonly savingCaveats = signal(false);
+  protected readonly caveatsStatus = signal<string | null>(null);
+  protected readonly caveatsFailed = signal(false);
+
   protected readonly current = computed(
     () => this.store.catalog()?.models.find((option) => option.id === this.model()) ?? null,
   );
@@ -189,6 +227,26 @@ export class PreferencesSection implements OnInit {
     const option = this.store.catalog()?.models.find((item) => item.id === id);
     if (option && !option.efforts.includes(this.effort())) {
       this.effort.set(option.default_effort);
+    }
+  }
+
+  /** Saved at once. Nothing is asked of the model: answers already shown follow the switch. */
+  protected async setCaveats(box: HTMLInputElement): Promise<void> {
+    const show = box.checked;
+    this.savingCaveats.set(true);
+    try {
+      this.auth.user.set(await this.api.updateAccount({ show_caveats: show }));
+      this.caveatsStatus.set(
+        show ? 'Answers show their full detail.' : 'Answers show the short form.',
+      );
+      this.caveatsFailed.set(false);
+    } catch (error) {
+      // The box moved when it was clicked; put it back to what is actually stored.
+      box.checked = this.showCaveats();
+      this.caveatsStatus.set(error instanceof ApiError ? error.message : 'It could not be saved.');
+      this.caveatsFailed.set(true);
+    } finally {
+      this.savingCaveats.set(false);
     }
   }
 

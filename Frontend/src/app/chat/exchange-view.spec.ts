@@ -106,4 +106,20 @@ describe('ExchangeView', () => {
     expect(latest).toBe('Running a query');
     expect(count).toBe('· 1 query run');
   });
+
+  it('passes the caveats setting to the answer, and shows them unless told otherwise', async () => {
+    const { fixture, element } = await render({ status: 'answered', answer: answerFixture() });
+    expect(element.querySelector('app-answer-view .caveats')?.textContent).toContain(
+      'Small cohort.',
+    );
+
+    fixture.componentRef.setInput('showCaveats', false);
+    await fixture.whenStable();
+    expect(element.querySelector('app-answer-view .caveats')).toBeNull();
+    expect(element.querySelector('app-answer-view .definitions')).toBeNull();
+    expect(element.querySelector('app-answer-view app-query-list')).toBeNull();
+    expect(element.querySelector('app-answer-view .headline')).not.toBeNull();
+    // The steps, which hold each query's SQL, stay above the answer.
+    expect(element.querySelector('app-steps-panel details')).not.toBeNull();
+  });
 });

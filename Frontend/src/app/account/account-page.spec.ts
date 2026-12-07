@@ -6,6 +6,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { AgentApi, ApiError } from '../api/agent-api';
 import { AuthUser, MyUsage, SessionInfo } from '../api/types';
 import { provideAppRouter } from '../app.config';
+import { Auth } from '../auth/auth';
 import { catalogFixture, userFixture } from '../testing/fixtures';
 import { THEME_KEY } from '../ui/theme';
 import { describeAgent, isMobileAgent } from './describe-agent';
@@ -256,6 +257,55 @@ describe('preferences', () => {
       default_effort: 'low',
     });
     expect(api.models).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows caveats to a person who has them on, and saves the switch at once', async () => {
+    const api = fakeApi(userFixture({ show_caveats: true }));
+    const { harness, page } = await open(api, '/account?tab=preferences');
+    const box = page.querySelector('.toggle-switch input') as HTMLInputElement;
+    expect(box.getAttribute('role')).toBe('switch');
+    expect(page.querySelector('.toggle-switch')?.textContent).toContain(
+      'Show caveats & assumptions',
+    );
+    expect(box.checked).toBe(true);
+
+    box.click();
+    await settle(harness);
+    expect(api.updateAccount).toHaveBeenCalledWith({ show_caveats: false });
+    expect(box.checked).toBe(false);
+    expect(page.querySelector('.toggle-switch + .settings-status')?.textContent?.trim()).toBe(
+      'Answers show the short form.',
+    );
+    expect(TestBed.inject(Auth).user()?.show_caveats).toBe(false);
+    // Neither the model nor the catalog is asked again for this.
+    expect(api.models).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts off for a user who has not chosen, and can be switched on', async () => {
+    const api = fakeApi(userFixture({ show_caveats: false }));
+    const { harness, page } = await open(api, '/account?tab=preferences');
+    const box = page.querySelector('.toggle-switch input') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    box.click();
+    await settle(harness);
+    expect(api.updateAccount).toHaveBeenCalledWith({ show_caveats: true });
+    expect(page.querySelector('.toggle-switch + .settings-status')?.textContent?.trim()).toBe(
+      'Answers show their full detail.',
+    );
+  });
+
+  it('puts the switch back when the change could not be saved', async () => {
+    const api = fakeApi(userFixture({ show_caveats: false }));
+    api.updateAccount.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'Try again later.'));
+    const { harness, page } = await open(api, '/account?tab=preferences');
+    const box = page.querySelector('.toggle-switch input') as HTMLInputElement;
+    box.click();
+    await settle(harness);
+    expect(box.checked).toBe(false);
+    const status = page.querySelector('.toggle-switch + .settings-status');
+    expect(status?.textContent?.trim()).toBe('Try again later.');
+    expect(status?.classList.contains('error')).toBe(true);
+    expect(TestBed.inject(Auth).user()?.show_caveats).toBe(false);
   });
 
   it('switches the theme for this browser', async () => {
