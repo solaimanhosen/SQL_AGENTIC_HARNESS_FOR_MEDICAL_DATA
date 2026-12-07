@@ -173,3 +173,101 @@ def test_summarize_and_trend_describe_their_settings(analysis_toolbox):
         ("analysis", "summary of one by gender over 2 rows"),
         ("analysis", "trend of sum cost by quarter over 3 rows"),
     ]
+
+
+def _steps(toolbox):
+    return toolbox.steps.snapshot()
+
+
+def test_a_query_is_one_step_with_its_input_and_its_result(toolbox):
+    sql = "SELECT id, encounterclass FROM encounters ORDER BY id"
+    _tool(toolbox, "run_sql").invoke({"query": sql})
+    (step,) = _steps(toolbox)
+    assert step["kind"] == "sql" and step["tool"] == "run_sql" and step["status"] == "ok"
+    assert step["input"] == {"query": sql} and step["sql"] == sql and step["detail"] == sql
+    assert step["query_number"] == 1 and step["row_count"] == 2 and step["truncated"] is True
+    assert step["columns"] == ["id", "encounterclass"]
+    assert step["preview"] == [list(row) for row in toolbox.queries[0].rows]
+    assert step["elapsed_ms"] >= 0 and "retry" not in step and "error" not in step
+
+
+def test_a_step_is_reported_running_and_then_with_its_result(sample_db_path):
+    reported = []
+    from sql_agent.steps import StepRecorder
+
+    box = ToolBox(
+        db=ReadOnlyDatabase(sample_db_path, max_rows=2, timeout_seconds=5),
+        layer=load_semantic_layer(),
+        as_of=AS_OF,
+        steps=StepRecorder(reported.append),
+    )
+    _tool(box, "run_sql").invoke({"query": "SELECT COUNT(*) AS n FROM encounters"})
+    assert [(step["id"], step["status"]) for step in reported] == [(1, "running"), (1, "ok")]
+    assert "row_count" not in reported[0] and reported[1]["row_count"] == 1
+
+
+def test_a_failed_query_is_a_step_with_its_error_and_the_next_is_marked_a_retry(toolbox):
+    run_sql = _tool(toolbox, "run_sql")
+    run_sql.invoke({"query": "SELECT x FROM nowhere"})
+    run_sql.invoke({"query": "DELETE FROM encounters"})
+    run_sql.invoke({"query": "SELECT COUNT(*) AS n FROM encounters"})
+    run_sql.invoke({"query": "SELECT COUNT(*) AS n FROM patients"})
+    failed, refused, corrected, later = _steps(toolbox)
+    assert failed["status"] == "error" and "nowhere" in failed["error"] and "retry" not in failed
+    assert "row_count" not in failed and "preview" not in failed and "query_number" not in failed
+    assert refused["status"] == "error" and refused["retry"] == 1
+    assert corrected["status"] == "ok" and corrected["retry"] == 2 and corrected["query_number"] == 1
+    assert later["status"] == "ok" and "retry" not in later and later["query_number"] == 2
+
+
+def test_a_blocked_column_never_reaches_a_preview(toolbox):
+    _tool(toolbox, "run_sql").invoke({"query": "SELECT ssn FROM patients"})
+    (step,) = _steps(toolbox)
+    assert step["status"] == "error" and "preview" not in step
+
+
+def test_an_analysis_is_one_step_showing_the_computed_table(analysis_toolbox):
+    sql = "SELECT start FROM encounters"
+    _tool(analysis_toolbox, "trend").invoke({"sql": sql, "date_column": "start", "period": "year"})
+    (step,) = _steps(analysis_toolbox)
+    record = analysis_toolbox.queries[0]
+    assert step["kind"] == "analysis" and step["tool"] == "trend" and step["status"] == "ok"
+    assert step["input"]["sql"] == sql and step["input"]["period"] == "year" and step["sql"] == sql
+    assert step["detail"] == record.analysis.describe()
+    assert step["query_number"] == 1 and step["row_count"] == len(record.rows)
+    assert step["columns"] == list(record.columns)
+
+
+def test_an_analysis_that_fails_is_a_step_with_its_error(analysis_toolbox):
+    _tool(analysis_toolbox, "summarize").invoke({"sql": "SELECT id FROM encounters", "value_column": "missing"})
+    (step,) = _steps(analysis_toolbox)
+    assert step["kind"] == "analysis" and step["status"] == "error" and step["error"].startswith("AnalysisError")
+
+
+def test_reading_the_catalog_is_a_step_too(toolbox):
+    _tool(toolbox, "describe_table").invoke({"tables": "encounters"})
+    _tool(toolbox, "lookup_definition").invoke({"name": "diabetes"})
+    _tool(toolbox, "lookup_definition").invoke({"name": "no_such_term"})
+    described, found, unknown = _steps(toolbox)
+    assert (described["kind"], described["detail"], described["status"]) == ("describe_table", "encounters", "ok")
+    assert described["input"] == {"tables": "encounters"}
+    assert (found["kind"], found["detail"], found["status"]) == ("lookup_definition", "diabetes", "ok")
+    assert unknown["status"] == "error" and "no_such_term" in unknown["error"]
+
+
+def test_queries_finishing_together_never_share_a_number(sample_db_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    box = ToolBox(
+        db=ReadOnlyDatabase(sample_db_path, max_rows=2, timeout_seconds=5),
+        layer=load_semantic_layer(),
+        as_of=AS_OF,
+    )
+    run_sql = _tool(box, "run_sql")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda n: run_sql.invoke({"query": f"SELECT {n} AS n"}), range(40)))
+    assert sorted(record.number for record in box.queries) == list(range(1, 41))
+    numbers = {step["query_number"]: step["sql"] for step in box.steps.snapshot()}
+    assert len(numbers) == 40
+    # Each step carries the number its own statement was given, not a neighbour's.
+    assert all(record.sql == numbers[record.number] for record in box.queries)

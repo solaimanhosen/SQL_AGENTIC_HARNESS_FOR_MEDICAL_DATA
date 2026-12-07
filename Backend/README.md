@@ -174,9 +174,21 @@ curl -sN -X POST localhost:8000/api/ask/stream -H 'Content-Type: application/jso
      -d '{"question": "What about heart disease?", "conversation_id": "<id from the last answer>"}'
 ```
 
-The stream sends a `conversation` event first, then a `step` event for each query, table
-lookup and definition lookup, then `answer_delta` events while the model writes the answer,
-then either `answer`, with the same body `/api/ask` returns, or `error`. Each
+The stream sends a `conversation` event first, then `step` events for what the agent does,
+then `answer_delta` events while the model writes the answer, then either `answer`, with the
+same body `/api/ask` returns, or `error`.
+
+A step is one model call (`turn`, with what it asked for and the tokens it used), one summary
+of the model's thinking (`reasoning`), one remark written beside its tool calls (`note`), or
+one tool call (`sql`, `analysis`, `describe_table`, `lookup_definition`). It is sent when it
+starts and again when it changes, whole each time and with the same `id`, so a reader
+replaces what it had. A tool's step carries its `tool`, its `input`, a `status` of running,
+ok or error, and for SQL the whole statement, the query number, the row count, the time
+taken and the first rows as `preview`, or the `error` and how many attempts in a row had
+failed (`retry`). Everything in a tool's step is the service's own record of what ran. A
+`reasoning` or `note` step is the model's own account and is checked against nothing. The
+steps are stored with the conversation, without `preview` when
+`SQL_AGENT_STORE_RESULT_ROWS=false`. The fields are in `sql_agent/steps.py`. Each
 `answer_delta` carries the headline and findings written so far. It is a draft: unchecked,
 and without citations, definitions or dates, which come only with `answer`. It is a POST, so a browser reads it with `fetch` rather than `EventSource`.
 A question keeps running if the reader disconnects, so its answer still reaches the log and

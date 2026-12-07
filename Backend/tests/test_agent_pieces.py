@@ -129,6 +129,12 @@ class _FakeGraph:
     def stream(self, state, config=None, stream_mode=None):
         self.inputs.append(state)
         assert stream_mode == ["messages", "values"]
+        if self.script is not None:
+            for event in self.script:
+                if isinstance(event, Exception):
+                    raise event
+                yield event
+            return
         yield "values", {"messages": []}
         for chunk in self.chunks:
             yield "messages", (chunk, {"langgraph_node": "model"})
@@ -138,6 +144,8 @@ class _FakeGraph:
         }
 
     chunks = ()
+    script = None
+    """When set, exactly these (mode, payload) events are streamed, and an exception in the list is raised."""
 
 
 @pytest.fixture
@@ -288,3 +296,148 @@ def test_the_um_prompt_speaks_of_cases_not_patients():
     # Whole words, since inpatient and outpatient are UM's own.
     for synthea_word in (r"\bpatients?\b", r"\bdiabet", r"\bencounters?\b", r"\bclinicians?\b"):
         assert not re.search(synthea_word, prompt, re.IGNORECASE), synthea_word
+
+
+def _thinking(text, index=0, message="m1"):
+    """A piece of a thinking summary, as langchain-anthropic streams it."""
+    return "messages", (AIMessageChunk(content=[{"type": "thinking", "thinking": text, "index": index}], id=message), {})
+
+
+def _model_call(text="", calls=(), stop_reason="tool_use", tokens=(100, 20)):
+    """A finished model call, as it stands in the agent's state."""
+    return AIMessage(
+        content=text,
+        tool_calls=[{"name": name, "args": {}, "id": f"call-{n}"} for n, name in enumerate(calls)],
+        response_metadata={"stop_reason": stop_reason},
+        usage_metadata={"input_tokens": tokens[0], "output_tokens": tokens[1], "total_tokens": sum(tokens)},
+    )
+
+
+FINAL = {"structured_response": StructuredAnswer(headline="Seventeen patients have heart disease.")}
+
+
+def test_the_models_thinking_and_each_model_call_are_reported_as_steps(offline_agent):
+    question = HumanMessage("How many?")
+    first = _model_call("I'll count the patients first.", calls=("run_sql", "run_sql", "lookup_definition"))
+    last = _model_call("{}", stop_reason="end_turn", tokens=(300, 40))
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        _thinking("The question asks for "),
+        _thinking("a count of patients."),
+        ("values", {"messages": [question, first]}),
+        ("values", {"messages": [question, first, ToolMessage("rows", tool_call_id="call-0")]}),
+        _thinking("Now write it up.", message="m2"),
+        ("values", {"messages": [question, first, ToolMessage("rows", tool_call_id="call-0"), last], **FINAL}),
+    ]
+    reported = []
+    result = offline_agent.answer("How many?", on_step=reported.append)
+
+    steps = result.steps
+    assert [(step["kind"], step["detail"], step["status"]) for step in steps] == [
+        ("reasoning", "The question asks for a count of patients.", "ok"),
+        ("note", "I'll count the patients first.", "ok"),
+        ("turn", "Asked for 2 queries and 1 definition", "ok"),
+        ("reasoning", "Now write it up.", "ok"),
+        ("turn", "Wrote the answer", "ok"),
+    ]
+    assert [step["id"] for step in steps] == [1, 2, 3, 4, 5]
+    assert (steps[2]["input_tokens"], steps[2]["output_tokens"]) == (100, 20)
+    assert (steps[4]["input_tokens"], steps[4]["output_tokens"]) == (300, 40)
+    # The summary was reported while it was still being written, then again when it was whole.
+    assert [(step["detail"], step["status"]) for step in reported if step["id"] == 1] == [
+        ("The question asks for ", "running"),
+        ("The question asks for a count of patients.", "ok"),
+    ]
+
+
+def test_earlier_turns_of_the_conversation_are_not_reported_as_steps(offline_agent):
+    earlier = [HumanMessage("First?"), AIMessage("An earlier answer."), HumanMessage("And now?")]
+    offline_agent.graph.script = [
+        ("values", {"messages": earlier}),
+        ("values", {"messages": [*earlier, _model_call("{}", stop_reason="end_turn")], **FINAL}),
+    ]
+    result = offline_agent.answer("And now?")
+    assert [step["detail"] for step in result.steps] == ["Wrote the answer"]
+
+
+def test_the_answer_itself_is_never_reported_as_a_note(offline_agent):
+    question = HumanMessage("How many?")
+    early = _model_call('{"headline": "Done."}', calls=("run_sql",))
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, early]}),
+        ("values", {"messages": [question, early, _model_call("Plain words, no form.", stop_reason="end_turn")], **FINAL}),
+    ]
+    result = offline_agent.answer("How many?")
+    assert [step["kind"] for step in result.steps] == ["turn", "turn"]
+
+
+def test_a_long_summary_is_reported_as_it_grows_but_not_at_every_piece(offline_agent):
+    question = HumanMessage("How many?")
+    pieces = [_thinking("word " * 10) for _ in range(20)]
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        *pieces,
+        ("values", {"messages": [question, _model_call("{}", stop_reason="end_turn")], **FINAL}),
+    ]
+    reported = []
+    result = offline_agent.answer("How many?", on_step=reported.append)
+    reports = [step for step in reported if step["kind"] == "reasoning"]
+    assert 3 <= len(reports) < len(pieces)
+    assert result.steps[0]["detail"] == ("word " * 200).strip()
+
+
+def test_a_tool_call_cut_off_at_the_output_limit_stops_the_run_before_it_is_used(offline_agent):
+    from sql_agent.agent import AgentError
+
+    question = HumanMessage("How many?")
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, _model_call("", calls=("run_sql",), stop_reason="max_tokens")]}),
+        AssertionError("the tools must not run after a cut-off call"),
+    ]
+    with pytest.raises(AgentError, match="cut off at its output limit"):
+        offline_agent.answer("How many?")
+
+
+def test_an_answer_cut_off_at_the_output_limit_is_explained_not_a_crash(offline_agent):
+    from langchain.agents.structured_output import StructuredOutputValidationError
+
+    from sql_agent.agent import AgentError, describe_failure
+
+    offline_agent.graph.script = [
+        ("values", {"messages": [HumanMessage("How many?")]}),
+        StructuredOutputValidationError("StructuredAnswer", ValueError("unterminated"), AIMessage('{"headline": "Sev')),
+    ]
+    with pytest.raises(AgentError, match="cut off at its output limit") as failure:
+        offline_agent.answer("How many?")
+    assert describe_failure(failure.value)[0] == "agent"
+
+
+def test_a_refusal_is_explained(offline_agent):
+    from sql_agent.agent import AgentError
+
+    question = HumanMessage("How many?")
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, _model_call("", stop_reason="refusal")]}),
+    ]
+    with pytest.raises(AgentError, match="declined"):
+        offline_agent.answer("How many?")
+
+
+def test_the_older_one_line_events_still_reach_the_command_line(sample_db_path):
+    from sql_agent.steps import StepRecorder
+    from sql_agent.tools import ToolBox
+
+    events, steps = [], []
+    box = ToolBox(
+        db=ReadOnlyDatabase(sample_db_path, max_rows=10, timeout_seconds=5),
+        layer=load_semantic_layer(),
+        as_of=AS_OF,
+        on_event=lambda kind, detail: events.append(kind),
+        steps=StepRecorder(steps.append),
+    )
+    next(tool for tool in box.tools() if tool.name == "run_sql").invoke({"query": "SELECT 1 AS n"})
+    assert events == ["sql", "sql_result"]
+    assert [step["status"] for step in steps] == ["running", "ok"]

@@ -15,7 +15,7 @@ from typing import Callable
 
 import anthropic
 from langchain.agents import create_agent
-from langchain.agents.structured_output import ProviderStrategy
+from langchain.agents.structured_output import ProviderStrategy, StructuredOutputError
 from langgraph.errors import GraphRecursionError
 
 from .answer import AnswerIssues, Draft, StructuredAnswer, check_answer, draft_from_partial, render_answer
@@ -26,6 +26,7 @@ from .db import ReadOnlyDatabase
 from .llm import build_chat_model
 from .prompts import build_system_prompt
 from .semantic import SemanticLayer, load_dataset_layer, resolve_as_of_date
+from .steps import StepRecorder, clip
 from .tools import QueryRecord, ToolBox
 
 # How many model and tool turns one question may take before it is stopped.
@@ -104,6 +105,8 @@ class AgentResult:
     """The effort the model ran at."""
     dataset: str = "synthea"
     """The dataset the question was answered from."""
+    steps: tuple[dict, ...] = ()
+    """What the agent did, in order: model calls, thinking summaries and tool calls (steps.py)."""
 
     @property
     def successful_queries(self) -> tuple[QueryRecord, ...]:
@@ -149,8 +152,14 @@ class SqlAgent:
         model: str | None = None,
         effort: str | None = None,
         should_stop: Callable[[], bool] | None = None,
+        on_step: Callable[[dict], None] | None = None,
     ) -> AgentResult:
         """Answer one question, recording every query that ran along the way.
+
+        `on_step` is called with each step as it starts and whenever it changes: a model
+        call, a summary of the model's thinking, or a tool call with its input and result
+        (steps.py). `on_event` is the older, shorter form of the same news, a kind and one
+        line of text, which the command line prints.
 
         `history` holds the earlier turns of a conversation, so a follow-up such as "what
         about heart disease?" can be understood. Only the most recent turns are kept.
@@ -171,7 +180,8 @@ class SqlAgent:
         messages = [message for turn in history for message in turn.as_messages()]
         messages.append({"role": "user", "content": question})
 
-        toolbox = ToolBox(db=self.db, layer=self.layer, as_of=self.as_of, on_event=on_event)
+        recorder = StepRecorder(on_step)
+        toolbox = ToolBox(db=self.db, layer=self.layer, as_of=self.as_of, on_event=on_event, steps=recorder)
         model = model or self.settings.model
         effort = effort or self.settings.effort
         agent = create_agent(
@@ -186,6 +196,8 @@ class SqlAgent:
 
         started = time.perf_counter()
         drafts = _DraftReader(on_draft)
+        reasoning = _ReasoningReader(recorder)
+        turns = _TurnReader(recorder)
         state: dict = {}
         try:
             # The model's output is streamed so the answer can be shown while it is
@@ -199,13 +211,21 @@ class SqlAgent:
                     raise AgentStopped("Stopped before the answer was finished. Nothing was saved for this question.")
                 if mode == "values":
                     state = payload
+                    # A model call has just ended, and its tools have not started yet.
+                    reasoning.finish()
+                    turns.read(payload.get("messages", []))
                 else:
                     drafts.read(payload[0])
+                    reasoning.read(payload[0])
         except GraphRecursionError:
             raise AgentError(
                 f"The agent was still working after {self.max_steps} steps and was stopped. "
                 "Try asking a narrower question."
             ) from None
+        except StructuredOutputError:
+            # The answer did not arrive as the form asks for it, which is what a reply cut
+            # off at the output limit looks like from here.
+            raise AgentError(CUT_OFF_MESSAGE) from None
 
         messages = state.get("messages", [])
         queries = tuple(toolbox.queries)
@@ -238,6 +258,7 @@ class SqlAgent:
             history=history,
             charts=charts,
             dataset=self.dataset.id,
+            steps=recorder.snapshot(),
         )
 
 
@@ -267,6 +288,129 @@ class _DraftReader:
         if draft is not None and draft != self._last:
             self._last = draft
             self.on_draft(draft)
+
+
+# How often a thinking summary is reported while it is still being written, in characters.
+REASONING_REPORT_EVERY = 160
+
+CUT_OFF_MESSAGE = (
+    "The model's reply was cut off at its output limit before it finished, so there is no answer. "
+    "Try asking a narrower question."
+)
+
+# What the model asked for in one turn, as it is told to the reader: singular, plural.
+TOOL_NOUNS = {
+    "run_sql": ("query", "queries"),
+    "summarize": ("analysis", "analyses"),
+    "trend": ("analysis", "analyses"),
+    "compare_groups": ("analysis", "analyses"),
+    "describe_table": ("table description", "table descriptions"),
+    "lookup_definition": ("definition", "definitions"),
+}
+
+
+class _ReasoningReader:
+    """Follows the summaries of the model's thinking as they stream, one step per summary.
+
+    The API sends a summary, never the thinking itself (llm.py asks for it). It is the
+    model's own account of what it is doing, so it is shown as that and checked against
+    nothing. Text is reported as it grows, and once more when the model call ends.
+    """
+
+    def __init__(self, recorder: StepRecorder) -> None:
+        self.recorder = recorder
+        self._open: dict[tuple, dict] = {}
+
+    def read(self, chunk: object) -> None:
+        if getattr(chunk, "type", None) != "AIMessageChunk":
+            return
+        content = getattr(chunk, "content", None)
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "thinking" and block.get("thinking"):
+                self._add((getattr(chunk, "id", None), block.get("index", 0)), block["thinking"])
+
+    def _add(self, key: tuple, text: str) -> None:
+        text = text[: self.recorder.allow_text(len(text))]
+        if not text:
+            return
+        entry = self._open.get(key)
+        if entry is None:
+            entry = self._open[key] = {"text": "", "reported": 0, "id": None}
+        entry["text"] = clip(entry["text"] + text)
+        if entry["id"] is None:
+            entry["id"] = self.recorder.begin("reasoning", entry["text"], status="running")
+            entry["reported"] = len(entry["text"])
+        elif len(entry["text"]) - entry["reported"] >= REASONING_REPORT_EVERY:
+            self.recorder.update(entry["id"], detail=entry["text"])
+            entry["reported"] = len(entry["text"])
+
+    def finish(self) -> None:
+        """The model call has ended, so every summary it was writing is complete."""
+        for entry in self._open.values():
+            self.recorder.update(entry["id"], detail=entry["text"].strip(), status="ok")
+        self._open.clear()
+
+
+class _TurnReader:
+    """Reports each finished model call: what it said beside its tool calls, and what it asked for.
+
+    It reads the state after every step. The first state is what the agent was given, the
+    question and any earlier turns, and none of that is this run's doing.
+    """
+
+    def __init__(self, recorder: StepRecorder) -> None:
+        self.recorder = recorder
+        self._seen: int | None = None
+
+    def read(self, messages: list) -> None:
+        if self._seen is None:
+            self._seen = len(messages)
+            return
+        fresh, self._seen = messages[self._seen :], max(self._seen, len(messages))
+        for message in fresh:
+            if getattr(message, "type", None) == "ai":
+                self._report(message)
+
+    def _report(self, message: object) -> None:
+        calls = getattr(message, "tool_calls", None) or []
+        stop_reason = (getattr(message, "response_metadata", None) or {}).get("stop_reason")
+        if stop_reason == "max_tokens":
+            # Its tool calls have not run, and must not: a call cut off part-way can still
+            # read as a complete one, with half a statement in it.
+            raise AgentError(CUT_OFF_MESSAGE)
+        if stop_reason == "refusal":
+            raise AgentError("The model declined to answer this question.")
+
+        text = (getattr(message, "text", "") or "").strip()
+        if calls and text and not text.startswith("{"):
+            text = text[: self.recorder.allow_text(len(text))]
+            if text:
+                self.recorder.begin("note", clip(text), status="ok")
+
+        usage = getattr(message, "usage_metadata", None) or {}
+        self.recorder.begin(
+            "turn",
+            _describe_turn(calls),
+            status="ok",
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+        )
+
+
+def _describe_turn(calls: list) -> str:
+    """What one model call asked for, such as "Asked for 2 queries and 1 definition"."""
+    if not calls:
+        return "Wrote the answer"
+    counts: dict[tuple[str, str], int] = {}
+    for call in calls:
+        name = call.get("name", "") if isinstance(call, dict) else getattr(call, "name", "")
+        nouns = TOOL_NOUNS.get(name, ("tool call", "tool calls"))
+        counts[nouns] = counts.get(nouns, 0) + 1
+    parts = [f"{count} {one if count == 1 else many}" for (one, many), count in counts.items()]
+    listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    return f"Asked for {listed}"
 
 
 def _final_text(messages: list) -> str:

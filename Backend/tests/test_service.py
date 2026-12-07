@@ -71,13 +71,16 @@ class StubAgent:
         self.histories = []
         self.choices = []
 
-    def answer(self, question, *, history=(), on_event=None, on_draft=None, model=None, effort=None, should_stop=None):
+    def answer(
+        self, question, *, history=(), on_step=None, on_draft=None, model=None, effort=None, should_stop=None
+    ):
         self.questions.append(question)
         self.histories.append(tuple(history))
         self.choices.append((model, effort))
-        if on_event is not None:
-            on_event("sql", "SELECT COUNT(*) AS n FROM conditions")
-            on_event("sql_result", "1 rows in 3 ms")
+        if on_step is not None:
+            # As steps were reported before they had ids: one for the call, one for its result.
+            on_step({"kind": "sql", "detail": "SELECT COUNT(*) AS n FROM conditions"})
+            on_step({"kind": "sql_result", "detail": "1 rows in 3 ms"})
         if on_draft is not None:
             on_draft(Draft(headline="Eight patients"))
             on_draft(Draft(headline="Eight patients have diabetes.", findings=("8 patients match",)))
@@ -1024,3 +1027,82 @@ def test_a_streamed_question_that_is_stopped_ends_with_a_stopped_event(settings,
     events = [block.split("\n")[0] for block in holder["text"].strip().split("\n\n")]
     assert events[0] == "event: conversation" and events[-1] == "event: error"
     assert '"error": "stopped"' in holder["text"]
+
+
+class SteppingAgent(StubAgent):
+    """Reports steps as the real agent does: with ids, and a tool's step again once it has its result."""
+
+    def answer(self, question, *, on_step=None, **kwargs):
+        if on_step is not None:
+            on_step({"id": 1, "kind": "reasoning", "detail": "Count the matching patients.", "status": "ok", "at_ms": 5})
+            on_step({"id": 2, "kind": "turn", "detail": "Asked for 1 query", "status": "ok", "input_tokens": 900, "output_tokens": 40})
+            call = {
+                "id": 3,
+                "kind": "sql",
+                "detail": "SELECT COUNT(*) AS n FROM conditions",
+                "status": "running",
+                "tool": "run_sql",
+                "input": {"query": "SELECT COUNT(*) AS n FROM conditions"},
+                "sql": "SELECT COUNT(*) AS n FROM conditions",
+            }
+            on_step(call)
+            on_step({**call, "status": "ok", "query_number": 1, "row_count": 1, "elapsed_ms": 3.0, "columns": ["n"], "preview": [[8]]})
+        return super().answer(question, **kwargs)
+
+
+def _stepping_client(settings, db, **kwargs):
+    agent = SteppingAgent(settings, db)
+    client = TestClient(create_app(agent, google=None, mailer=None, **kwargs), headers=CSRF)
+    _sign_in(client)
+    return client
+
+
+def test_the_stream_sends_a_step_when_it_starts_and_again_with_its_result(settings, db):
+    client = _stepping_client(settings, db)
+    events = _events(client.post("/api/ask/stream", json={"question": "How many have diabetes?"}))
+    steps = [data for event, data in events if event == "step"]
+    assert [(step["id"], step["kind"], step["status"]) for step in steps] == [
+        (1, "reasoning", "ok"),
+        (2, "turn", "ok"),
+        (3, "sql", "running"),
+        (3, "sql", "ok"),
+    ]
+    assert steps[1] == {"kind": "turn", "detail": "Asked for 1 query", "id": 2, "status": "ok", "input_tokens": 900, "output_tokens": 40}
+    assert "row_count" not in steps[2] and steps[2]["input"] == {"query": "SELECT COUNT(*) AS n FROM conditions"}
+    assert steps[3]["row_count"] == 1 and steps[3]["preview"] == [[8]] and steps[3]["columns"] == ["n"]
+
+
+def test_a_stored_conversation_keeps_each_step_once_as_it_ended(settings, db):
+    client = _stepping_client(settings, db)
+    asked = client.post("/api/ask", json={"question": "How many have diabetes?"}).json()
+    (turn,) = client.get(f"/api/conversations/{asked['conversation_id']}").json()["history"]
+    assert [(step["id"], step["kind"], step["status"]) for step in turn["steps"]] == [
+        (1, "reasoning", "ok"),
+        (2, "turn", "ok"),
+        (3, "sql", "ok"),
+    ]
+    assert turn["steps"][2]["sql"] == "SELECT COUNT(*) AS n FROM conditions"
+    assert turn["steps"][2]["query_number"] == 1 and turn["steps"][2]["preview"] == [[8]]
+    assert turn["steps"][0] == {"kind": "reasoning", "detail": "Count the matching patients.", "id": 1, "status": "ok", "at_ms": 5}
+
+
+def test_a_steps_first_rows_are_not_stored_when_result_rows_are_not(settings, db):
+    store = ConversationStore()
+    settings = dataclasses.replace(settings, store_result_rows=False)
+    client = _stepping_client(settings, db, conversations=store)
+    events = _events(client.post("/api/ask/stream", json={"question": "How many have diabetes?"}))
+    assert [data for event, data in events if event == "step"][-1]["preview"] == [[8]]
+    (turn,) = store.get(events[0][1]["conversation_id"], owner=client.user_id).turns
+    assert turn.answer["queries"][0]["rows"] == []
+    assert all("preview" not in step for step in turn.steps)
+    assert turn.steps[2]["row_count"] == 1 and turn.steps[2]["sql"] == "SELECT COUNT(*) AS n FROM conditions"
+
+
+def test_a_step_stored_before_steps_had_ids_is_returned_as_it_was(settings, db):
+    client, _ = _client(settings, db)
+    asked = _ask(client)
+    (turn,) = client.get(f"/api/conversations/{asked['conversation_id']}").json()["history"]
+    assert turn["steps"] == [
+        {"kind": "sql", "detail": "SELECT COUNT(*) AS n FROM conditions"},
+        {"kind": "sql_result", "detail": "1 rows in 3 ms"},
+    ]

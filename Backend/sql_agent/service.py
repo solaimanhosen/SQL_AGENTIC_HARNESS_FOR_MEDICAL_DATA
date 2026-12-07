@@ -33,7 +33,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 import anthropic
 import anyio
@@ -41,7 +41,7 @@ from fastapi import APIRouter, Depends, FastAPI, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.datastructures import Headers
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -160,8 +160,42 @@ class TableOut(BaseModel):
 
 
 class StepOut(BaseModel):
+    """One thing the agent did (steps.py). Only `kind` and `detail` are always there.
+
+    A step is sent when it starts and again when it changes, whole each time, with the same
+    `id`. Steps stored before they had ids carry `kind` and `detail` alone, and a result
+    or a failure was then a step of its own (`sql_result`, `sql_error`).
+    """
+
     kind: str
-    detail: str
+    detail: str = ""
+    id: int | None = None
+    status: Literal["running", "ok", "error"] | None = None
+    tool: str | None = None
+    """The tool called, and `input` what it was called with."""
+    input: dict[str, Any] | None = None
+    sql: str | None = None
+    """The whole statement, for a tool that runs one."""
+    query_number: int | None = None
+    """The number findings cite, once the statement has succeeded."""
+    row_count: int | None = None
+    elapsed_ms: float | None = None
+    truncated: bool | None = None
+    columns: list[str] | None = None
+    preview: list[list[Any]] | None = None
+    """The first rows, with long text cut short. Left out of stored steps when rows are not kept."""
+    error: str | None = None
+    retry: int | None = None
+    """How many attempts in a row had failed when this one started."""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    """What one model call used, on a `turn` step."""
+    at_ms: int | None = None
+    """When the step started, in milliseconds from the start of the question."""
+
+    @model_serializer(mode="wrap")
+    def _leave_out_what_is_not_set(self, handler):
+        return {name: value for name, value in handler(self).items() if value is not None}
 
 
 class ConversationOut(BaseModel):
@@ -773,8 +807,13 @@ def _claim(
 STREAM_DESCRIPTION = """Server-sent events, read with fetch because the request is a POST.
 
 - `conversation`: `{conversation_id, turn, dataset}`, sent first.
-- `step`: `{kind, detail}` for each step, where kind is sql, sql_result, sql_error,
-  analysis, describe_table or lookup_definition.
+- `step`: one thing the agent did, sent when it starts and again when it changes, whole
+  each time and with the same `id`, so a reader replaces what it had. `kind` is turn (a
+  model call and what it asked for), reasoning (a summary of the model's thinking, its own
+  account and unchecked), note (what it wrote beside its tool calls), sql, analysis,
+  describe_table or lookup_definition. A tool's step carries `tool`, `input`, `status`
+  (running, ok or error) and, for SQL, the statement, the row count, the time taken and
+  the first rows as `preview`, or the `error` and how many attempts had failed (`retry`).
 - `answer_delta`: `{headline, findings}`, the whole answer text written so far, sent as it
   grows. It is a draft: unchecked, and without citations, definitions or dates.
 - `answer`: the same body `/api/ask` returns, which replaces any draft. The stream then ends.
@@ -788,7 +827,7 @@ async def _run(
     limits: SpendingLimits,
     claim: _Claim,
     question: str,
-    on_event: Callable[[str, str], None] | None = None,
+    on_step: Callable[[dict], None] | None = None,
     on_draft: Callable[[Draft], None] | None = None,
     *,
     choice: _Choice,
@@ -796,11 +835,19 @@ async def _run(
     """Answer one claimed question, then store it, release its conversation and settle its budget."""
     result = answer = None
     steps: list[dict] = []
+    places: dict[int, int] = {}
 
-    def record_step(kind: str, detail: str) -> None:
-        steps.append({"kind": kind, "detail": detail})
-        if on_event is not None:
-            on_event(kind, detail)
+    def record_step(step: dict) -> None:
+        # A step is reported again when it changes, and the latest report replaces the last.
+        step_id = step.get("id")
+        if step_id is not None and step_id in places:
+            steps[places[step_id]] = step
+        else:
+            if step_id is not None:
+                places[step_id] = len(steps)
+            steps.append(step)
+        if on_step is not None:
+            on_step(step)
 
     try:
         result = await anyio.to_thread.run_sync(
@@ -825,7 +872,7 @@ async def _run(
                 claim.conversation_id,
                 result.as_turn(),
                 answer=_stored_answer(answer, keep_rows=agent.settings.store_result_rows),
-                steps=steps,
+                steps=_stored_steps(steps, keep_rows=agent.settings.store_result_rows),
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 model=result.model,
@@ -857,12 +904,21 @@ def _stored_answer(answer: AnswerOut, *, keep_rows: bool) -> dict:
     return stored
 
 
+def _stored_steps(steps: list[dict], *, keep_rows: bool) -> list[dict]:
+    """The steps as they are kept, each checked against StepOut, with or without their first rows."""
+    stored = [StepOut.model_validate(step).model_dump(mode="json") for step in steps]
+    if not keep_rows:
+        for step in stored:
+            step.pop("preview", None)
+    return stored
+
+
 def _answer_and_log(
     agent: SqlAgent,
     question: str,
     history: tuple[Turn, ...],
     conversation_id: str,
-    on_event: Callable[[str, str], None] | None,
+    on_step: Callable[[dict], None] | None,
     on_draft: Callable[[Draft], None] | None,
     choice: _Choice,
     user_id: str | None = None,
@@ -871,7 +927,7 @@ def _answer_and_log(
     result = agent.answer(
         question,
         history=history,
-        on_event=on_event,
+        on_step=on_step,
         on_draft=on_draft,
         model=choice.model,
         effort=choice.effort,
@@ -908,15 +964,15 @@ def _start(
         except RuntimeError:
             pass  # the event loop has closed, so nobody is listening
 
-    def on_event(kind: str, detail: str) -> None:
-        send("step", {"kind": kind, "detail": detail})
+    def on_step(step: dict) -> None:
+        send("step", StepOut.model_validate(step).model_dump(mode="json"))
 
     def on_draft(draft: Draft) -> None:
         send("answer_delta", {"headline": draft.headline, "findings": list(draft.findings)})
 
     async def run() -> None:
         try:
-            answer = await _run(agent, conversations, limits, claim, question, on_event, on_draft, choice=choice)
+            answer = await _run(agent, conversations, limits, claim, question, on_step, on_draft, choice=choice)
             events.put_nowait(("answer", answer.model_dump(mode="json")))
         except (AgentError, anthropic.APIError) as exc:
             status, kind, message = _failure(exc)
