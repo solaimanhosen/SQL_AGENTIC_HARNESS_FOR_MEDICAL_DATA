@@ -372,7 +372,7 @@ def test_a_file_from_v4_1_keeps_every_conversation_as_synthea(tmp_path):
     old.close()
 
     store = ConversationStore(path)
-    assert store.schema_version() == SCHEMA_VERSION == 7
+    assert store.schema_version() == SCHEMA_VERSION
     assert [summary.title for summary in store.list(owner="u1", dataset="synthea")] == ["Old 2", "Old 1"]
     assert all(summary.dataset == "synthea" for summary in store.list(owner="u1"))
     assert store.list(owner="u1", dataset="um") == []
@@ -452,3 +452,40 @@ def test_the_active_dataset_is_kept_in_the_file_and_falls_back_when_unknown(tmp_
         reopened.database.connection.execute("UPDATE app_settings SET value = 'gone' WHERE key = 'active_dataset'")
     assert ActiveDataset(reopened.database).get().id == "synthea"
     assert ActiveDataset(reopened.database, default="um").get().id == "um"
+
+
+def test_a_file_from_v4_2_gains_the_caveats_choice_with_nobody_having_chosen(tmp_path):
+    from sql_agent.accounts import AccountStore
+    from sql_agent.appdb import AppDatabase
+
+    path = tmp_path / "conversations.db"
+    old = sqlite3.connect(path)
+    old.executescript(SCHEMA)
+    for script in MIGRATIONS[:6]:  # versions 2 to 7, what v4.2.0 wrote
+        old.executescript(script)
+    old.execute("PRAGMA user_version = 7")
+    old.execute(
+        "INSERT INTO users (id, email, role, default_model, created_at) VALUES"
+        " ('u1', 'ann@example.org', 'user', 'claude-haiku-5-5', '2026-11-01T00:00:00+00:00'),"
+        " ('u2', 'bo@example.org', 'admin', NULL, '2026-11-01T00:00:00+00:00')"
+    )
+    old.execute(
+        "INSERT INTO conversations (id, owner, title, created_at, updated_at, turn_count, dataset)"
+        " VALUES (?, 'u1', 'Kept', '2026-11-01T00:00:00+00:00', '2026-11-02T00:00:00+00:00', 1, 'um')",
+        ("a" * 32,),
+    )
+    old.commit()
+    old.close()
+
+    database = AppDatabase(path)
+    assert database.schema_version() == SCHEMA_VERSION == 8
+    accounts = AccountStore(database)
+    ann, bo = accounts.find_by_email("ann@example.org"), accounts.find_by_email("bo@example.org")
+    # Nobody has chosen, so the role decides, and everything else is as it was.
+    assert (ann.caveats_choice, ann.show_caveats, ann.default_model) == (None, False, "claude-haiku-5-5")
+    assert (bo.caveats_choice, bo.show_caveats) == (None, True)
+    store = ConversationStore(database=database)
+    assert [summary.title for summary in store.list(owner="u1", dataset="um")] == ["Kept"]
+    store.close()
+
+    assert AppDatabase(path).schema_version() == SCHEMA_VERSION, "opening again changes nothing"

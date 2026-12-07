@@ -38,11 +38,20 @@ def report_filename(answer: AnswerOut) -> str:
     return f"{answer.conversation_id[:8]}-turn{answer.turn}-report.html"
 
 
-def render_report(answer: AnswerOut, *, generated_at: datetime, earlier_questions: Sequence[str] = ()) -> str:
+def render_report(
+    answer: AnswerOut,
+    *,
+    generated_at: datetime,
+    earlier_questions: Sequence[str] = (),
+    show_caveats: bool = True,
+) -> str:
+    """The answer as one HTML file. `show_caveats` False leaves out the definitions it used, its
+    assumptions and its caveats, for a reader who has them switched off. The queries and their
+    rows stay, since a citation links to them, and traceability warnings are always there."""
     body = "\n".join(
         [
             _header(answer, earlier_questions),
-            _answer(answer),
+            _answer(answer, show_caveats=show_caveats),
             _evidence(answer),
             _footer(answer, generated_at),
         ]
@@ -84,7 +93,7 @@ def _header(answer: AnswerOut, earlier_questions: Sequence[str]) -> str:
     return "\n".join(parts)
 
 
-def _answer(answer: AnswerOut) -> str:
+def _answer(answer: AnswerOut, *, show_caveats: bool = True) -> str:
     ran = {query.number for query in answer.queries if query.ok and query.number is not None}
     parts = ['<section class="answer">']
     if not answer.structured:
@@ -113,7 +122,7 @@ def _answer(answer: AnswerOut) -> str:
             f"<div><dt>As-of date</dt><dd>{answer.as_of.isoformat()}</dd></div>"
             "</dl>"
         )
-        if answer.definitions_used:
+        if answer.definitions_used and show_caveats:
             parts.append('<h2>Definitions used</h2><ul class="definitions">')
             for definition in answer.definitions_used:
                 code = f" <code>{_e(definition.name)}</code>" if definition.status != "unknown" else ""
@@ -127,7 +136,7 @@ def _answer(answer: AnswerOut) -> str:
                 )
             parts.append("</ul>")
         for title, items in (("Assumptions", answer.assumptions), ("Caveats", answer.caveats)):
-            if items:
+            if items and show_caveats:
                 parts.append(f"<h2>{title}</h2><ul>" + "".join(f"<li>{_e(item)}</li>" for item in items) + "</ul>")
     parts.append(_warnings(answer))
     parts.append("</section>")

@@ -1106,3 +1106,39 @@ def test_a_step_stored_before_steps_had_ids_is_returned_as_it_was(settings, db):
         {"kind": "sql", "detail": "SELECT COUNT(*) AS n FROM conditions"},
         {"kind": "sql_result", "detail": "1 rows in 3 ms"},
     ]
+
+
+def test_a_report_leaves_out_caveats_for_a_person_who_has_them_switched_off(settings, db):
+    client, _ = _client(settings, db)
+    asked = _ask(client)
+    url = f"/api/conversations/{asked['conversation_id']}/turns/1/report"
+    # A user has not chosen, so they are hidden, though the answer still carries them.
+    assert asked["caveats"] == ["Small cohort."]
+    hidden = client.get(url).text
+    assert "Small cohort." not in hidden and "Caveats" not in hidden
+    assert "Definitions used" not in hidden
+    assert "Eight patients have diabetes." in hidden and "How the answer was reached" in hidden
+
+    assert client.patch("/api/account", json={"show_caveats": True}).json()["show_caveats"] is True
+    shown = client.get(url).text
+    assert "<h2>Caveats</h2>" in shown and "Small cohort." in shown
+    assert "<h2>Definitions used</h2>" in shown
+
+
+def test_an_admins_report_shows_caveats_by_default(settings, db):
+    client, _ = _client(settings, db, admin=True)
+    asked = _ask(client)
+    html = client.get(f"/api/conversations/{asked['conversation_id']}/turns/1/report").text
+    assert "<h2>Caveats</h2>" in html and "Small cohort." in html
+
+
+def test_hiding_caveats_changes_nothing_the_service_stores_or_sends(settings, db):
+    store = ConversationStore()
+    client, agent = _client(settings, db, conversations=store)
+    asked = _ask(client)
+    assert client.get("/api/auth/me").json()["show_caveats"] is False
+    # The answer, what is stored, and what a follow-up is shown all keep the caveat.
+    (turn,) = store.get(asked["conversation_id"], owner=client.user_id).turns
+    assert asked["caveats"] == turn.answer["caveats"] == ["Small cohort."]
+    _ask(client, "And heart disease?", asked["conversation_id"])
+    assert agent.histories[-1][0].question == "How many have diabetes?"

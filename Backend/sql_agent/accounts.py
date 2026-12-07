@@ -64,10 +64,21 @@ class User:
     default_effort: str | None
     created_at: str
     last_seen_at: str | None
+    caveats_choice: bool | None = None
+    """Their own choice to be shown assumptions and caveats, or None if they have not made one."""
 
     @property
     def is_admin(self) -> bool:
         return self.role == "admin"
+
+    @property
+    def show_caveats(self) -> bool:
+        """Whether answers show their assumptions and caveats to this person.
+
+        Their own choice if they have made one. Otherwise the role decides: an admin sees
+        them and a user does not, so a person whose role changes follows the new role.
+        """
+        return self.is_admin if self.caveats_choice is None else self.caveats_choice
 
 
 @dataclass(frozen=True)
@@ -189,8 +200,15 @@ class AccountStore:
         default_model: str | None = None,
         default_effort: str | None = None,
         clear_default_model: bool = False,
+        show_caveats: bool | None = None,
+        clear_show_caveats: bool = False,
     ) -> User:
+        """Change what is given. `clear_show_caveats` returns that choice to the role's default."""
         with self._lock:
+            if clear_show_caveats:
+                self._db.execute("UPDATE users SET show_caveats = NULL WHERE id = ?", (user_id,))
+            elif show_caveats is not None:
+                self._db.execute("UPDATE users SET show_caveats = ? WHERE id = ?", (int(show_caveats), user_id))
             if name is not None:
                 self._db.execute("UPDATE users SET name = ? WHERE id = ?", (name.strip()[:MAX_NAME_CHARS], user_id))
             if clear_default_model:
@@ -470,4 +488,5 @@ def _user(row: sqlite3.Row) -> User:
         default_effort=row["default_effort"],
         created_at=row["created_at"],
         last_seen_at=row["last_seen_at"],
+        caveats_choice=None if row["show_caveats"] is None else bool(row["show_caveats"]),
     )

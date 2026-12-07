@@ -124,6 +124,11 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE conversations ADD COLUMN dataset TEXT NOT NULL DEFAULT 'synthea';
     CREATE INDEX conversations_by_owner_dataset ON conversations(owner, dataset, updated_at);
     """,
+    # 8: whether a person is shown an answer's assumptions and caveats, and with them the
+    # definitions it used and its SQL panel. NULL means they have
+    # not chosen, so their role decides: shown to an admin, not to a user. 1 and 0 are their
+    # own choice, which a later change of role leaves alone.
+    "ALTER TABLE users ADD COLUMN show_caveats INTEGER;",
 )
 SCHEMA_VERSION = 1 + len(MIGRATIONS)
 

@@ -547,6 +547,8 @@ def create_app(
             answer,
             generated_at=datetime.now(timezone.utc),
             earlier_questions=[item.question for item in stored.turns if item.turn < turn],
+            # The report shows what the screen shows: this person's choice, or their role's default.
+            show_caveats=user.show_caveats,
         )
         return Response(
             content=html,

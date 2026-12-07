@@ -158,3 +158,32 @@ def test_registration_follows_the_default_until_an_admin_sets_it(accounts):
     assert not accounts.registration_open(default=True)
     accounts.set_registration(True)
     assert accounts.registration_open(default=False)
+
+
+def test_assumptions_and_caveats_follow_the_role_until_the_person_chooses(accounts):
+    ann = accounts.create_user("ann@example.org", password=PASSWORD)
+    assert (ann.caveats_choice, ann.show_caveats) == (None, False)
+    assert accounts.set_role(ann.id, "admin").show_caveats is True
+    assert accounts.set_role(ann.id, "user").show_caveats is False
+
+    chosen = accounts.update_profile(ann.id, show_caveats=True)
+    assert (chosen.caveats_choice, chosen.show_caveats) == (True, True)
+    # A choice is theirs, so a change of role leaves it alone, in both directions.
+    assert accounts.set_role(ann.id, "admin").show_caveats is True
+    hidden = accounts.update_profile(ann.id, show_caveats=False)
+    assert (hidden.caveats_choice, hidden.show_caveats) == (False, False)
+    assert accounts.set_role(ann.id, "user").show_caveats is False
+
+
+def test_the_caveats_choice_can_be_handed_back_to_the_role(accounts):
+    ann = accounts.create_user("ann@example.org", password=PASSWORD)
+    accounts.update_profile(ann.id, show_caveats=True)
+    cleared = accounts.update_profile(ann.id, clear_show_caveats=True)
+    assert (cleared.caveats_choice, cleared.show_caveats) == (None, False)
+
+
+def test_changing_something_else_leaves_the_caveats_choice_alone(accounts):
+    ann = accounts.create_user("ann@example.org", password=PASSWORD)
+    accounts.update_profile(ann.id, show_caveats=True)
+    renamed = accounts.update_profile(ann.id, name="Ann Lee", default_model="claude-haiku-5-5", default_effort="low")
+    assert (renamed.name, renamed.caveats_choice) == ("Ann Lee", True)

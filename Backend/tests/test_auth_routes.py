@@ -167,3 +167,42 @@ def test_with_secure_cookies_on_the_session_cookie_is_https_only():
     )
     response = _register(TestClient(secure_app, headers=CSRF))
     assert "secure" in response.headers["set-cookie"].lower()
+
+
+def test_a_user_starts_with_caveats_hidden_and_an_admin_with_them_shown(client):
+    user = _register(client).json()
+    assert user["role"] == "user" and user["show_caveats"] is False
+    assert client.get("/api/auth/me").json()["show_caveats"] is False
+
+    client.app.state.accounts.set_role(user["id"], "admin")
+    assert client.get("/api/auth/me").json()["show_caveats"] is True
+
+
+def test_either_role_can_change_whether_caveats_are_shown(client):
+    user = _register(client).json()
+    shown = client.patch("/api/account", json={"show_caveats": True})
+    assert shown.status_code == 200 and shown.json()["show_caveats"] is True
+    assert client.get("/api/auth/me").json()["show_caveats"] is True
+    # Signing in again finds the choice still there.
+    again = client.post("/api/auth/login", json={"email": "ann@example.org", "password": PASSWORD})
+    assert again.json()["show_caveats"] is True
+
+    client.app.state.accounts.set_role(user["id"], "admin")
+    hidden = client.patch("/api/account", json={"show_caveats": False})
+    assert hidden.json()["show_caveats"] is False and hidden.json()["role"] == "admin"
+
+
+def test_the_caveats_choice_is_changed_only_when_it_is_sent(client):
+    user = _register(client).json()
+    client.patch("/api/account", json={"show_caveats": True})
+    renamed = client.patch("/api/account", json={"name": "Ann Lee"})
+    assert (renamed.json()["name"], renamed.json()["show_caveats"]) == ("Ann Lee", True)
+    # Sending null hands the choice back to the role.
+    assert client.patch("/api/account", json={"show_caveats": None}).json()["show_caveats"] is False
+    client.app.state.accounts.set_role(user["id"], "admin")
+    assert client.get("/api/auth/me").json()["show_caveats"] is True
+
+
+def test_the_caveats_choice_must_be_true_or_false(client):
+    _register(client)
+    assert client.patch("/api/account", json={"show_caveats": "sometimes"}).status_code == 422

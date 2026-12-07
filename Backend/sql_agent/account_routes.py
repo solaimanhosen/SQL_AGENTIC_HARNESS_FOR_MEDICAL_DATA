@@ -53,6 +53,9 @@ class UserOut(BaseModel):
     email_verified: bool
     default_model: str | None
     default_effort: str | None
+    show_caveats: bool
+    """Whether answers show their assumptions, caveats, definitions and SQL panel: their own
+    choice, or their role's default."""
 
 
 class AuthConfigOut(BaseModel):
@@ -87,11 +90,13 @@ class VerifyRequest(BaseModel):
 
 
 class AccountUpdate(BaseModel):
-    """Fields left out are not changed. `default_model: null` clears the default."""
+    """Fields left out are not changed. `default_model: null` clears the default, and
+    `show_caveats: null` returns that choice to the role's default."""
 
     name: str | None = Field(default=None, max_length=MAX_NAME_CHARS)
     default_model: str | None = Field(default=None, max_length=64)
     default_effort: str | None = Field(default=None, max_length=16)
+    show_caveats: bool | None = None
 
 
 class PasswordChange(BaseModel):
@@ -146,6 +151,7 @@ def user_out(user: User) -> UserOut:
         email_verified=user.email_verified,
         default_model=user.default_model,
         default_effort=user.default_effort,
+        show_caveats=user.show_caveats,
     )
 
 
@@ -291,6 +297,8 @@ def account_router(
             default_model=model,
             default_effort=effort,
             clear_default_model="default_model" in changes and model is None,
+            show_caveats=changes.get("show_caveats"),
+            clear_show_caveats="show_caveats" in changes and changes["show_caveats"] is None,
         )
         return user_out(updated)
 

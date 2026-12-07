@@ -122,7 +122,7 @@ for `localhost`; set it to `false` for plain HTTP on this machine.
 | POST | `/api/auth/reset` | `{token, password}`: set a password from a reset link and end every session. 400 `invalid_link` when it is expired or used. |
 | POST | `/api/auth/verify` | `{token}`: confirm an email from a confirmation link. No session needed. |
 | GET | `/api/auth/google/start`, `/callback` | Sign in with Google, or `?link=true` to connect it to the signed-in account. See ADR 0007. |
-| PATCH | `/api/account` | Change your name, or default model and effort. |
+| PATCH | `/api/account` | Change your name, your default model and effort, or `show_caveats`: whether answers show their assumptions, their caveats, the definitions they used and their SQL panel. Until you choose, your role decides (shown to an admin, not to a user); `null` returns to that. |
 | POST | `/api/account/password` | `{current, new}`: change your password. |
 | GET, DELETE, POST | `/api/account/sessions`, `/{id}`, `/revoke-others` | List your sessions and sign them out. |
 | POST | `/api/account/verify-email` | Send yourself another confirmation link. 409 when already confirmed. |
@@ -139,7 +139,7 @@ for `localhost`; set it to `false` for plain HTTP on this machine.
 | PATCH | `/api/conversations/{id}` | Rename it with `{"title": "..."}` (1 to 100 characters), pin or unpin it with `{"pinned": true}`, or both. Neither counts as use. |
 | POST | `/api/conversations/{id}/stop` | Stop the question the conversation is answering. It ends at its next step, nothing is saved, and the question gets a 409 `stopped`. |
 | DELETE | `/api/conversations/{id}` | Delete it and its answers. A conversation still answering gets a 409. |
-| GET | `/api/conversations/{id}/turns/{turn}/report` | One stored answer as a self-contained HTML report, as a download. |
+| GET | `/api/conversations/{id}/turns/{turn}/report` | One stored answer as a self-contained HTML report, as a download. For a person with `show_caveats` off it leaves out the definitions used, the assumptions and the caveats; the queries and their rows stay. |
 
 The answer carries the same parts the command line prints, filled in from our own records:
 each definition's status comes from the semantic layer, and the window dates are computed
