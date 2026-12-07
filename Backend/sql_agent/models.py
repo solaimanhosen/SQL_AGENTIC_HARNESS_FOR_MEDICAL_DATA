@@ -6,7 +6,8 @@ someone has decided it belongs here. Every entry was checked against the live Mo
 repeats that check against whatever the API says today.
 
 Prices are USD per million tokens, from the Anthropic pricing page on the same day, at the
-base rate (no caching, no batch). They are used only to estimate cost for people to read.
+base rate (no batch). This is the one price table: every cost the service shows, stores or
+holds a person to is worked out here, by `ModelOption.cost` and `call_cost`.
 """
 
 from __future__ import annotations
@@ -14,6 +15,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+# Writing to the five-minute prompt cache costs this many times the input price.
+CACHE_WRITE_MULTIPLIER = 1.25
 
 
 @dataclass(frozen=True)
@@ -33,10 +37,30 @@ class ModelOption:
     """The evaluation result on this model, as people should read it, or None if not run."""
     refusal_fallback: bool = True
     """Whether the API accepts the server-side refusal fallback for this model."""
+    cache_read_price: float | None = None
+    """USD per million input tokens read from the prompt cache. None until it has been taken
+    from the pricing page; such tokens are then charged at the full input price, which can
+    only overstate. Prompt caching is off, so today there are none."""
 
-    def cost(self, input_tokens: int, output_tokens: int) -> float:
-        """Estimated USD for this many tokens at the base price."""
-        return (input_tokens * self.input_price + output_tokens * self.output_price) / 1_000_000
+    def cost(
+        self, input_tokens: int, output_tokens: int, *, cache_read_tokens: int = 0, cache_write_tokens: int = 0
+    ) -> float:
+        """USD for one or more model calls.
+
+        `input_tokens` is every input token, those read from or written to the prompt cache
+        included, as LangChain reports it. The cached ones are priced apart: a read at the
+        cache-read price, a write at 1.25 times the input price (the five-minute cache).
+        """
+        cached = min(input_tokens, cache_read_tokens + cache_write_tokens)
+        read = min(cache_read_tokens, cached)
+        written = cached - read
+        read_price = self.input_price if self.cache_read_price is None else self.cache_read_price
+        return (
+            (input_tokens - cached) * self.input_price
+            + read * read_price
+            + written * self.input_price * CACHE_WRITE_MULTIPLIER
+            + output_tokens * self.output_price
+        ) / 1_000_000
 
 
 CATALOG: tuple[ModelOption, ...] = (
@@ -131,3 +155,24 @@ def estimate_cost(model_id: str, input_tokens: int, output_tokens: int) -> float
     """Estimated USD, or None for a model not in the catalog."""
     option = find_model(model_id)
     return None if option is None else option.cost(input_tokens, output_tokens)
+
+
+def call_cost(
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> float:
+    """USD for a model call, as it is charged to a person's usage.
+
+    A model that is not in the catalog, such as one run locally, costs nothing here. Its
+    tokens are still counted, so a limit set in tokens holds for it.
+    """
+    option = find_model(model_id)
+    if option is None:
+        return 0.0
+    return option.cost(
+        input_tokens, output_tokens, cache_read_tokens=cache_read_tokens, cache_write_tokens=cache_write_tokens
+    )

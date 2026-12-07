@@ -35,6 +35,7 @@ from .google_login import (
 )
 from .conversations import ConversationStore
 from .limits import SpendingLimits
+from .usage import UsageStore, standing_for, standing_payload
 from .mailer import Mailer, reset_message, verify_message
 from .models import ModelChoiceError, find_model, resolve_choice
 from .passwords import MAX_PASSWORD_CHARS
@@ -123,11 +124,29 @@ class ModelUsageOut(BaseModel):
     """At the catalog's base prices; None for a model no longer in the catalog."""
 
 
+class LimitOut(BaseModel):
+    unit: str
+    """usd or tokens."""
+    amount: float
+    period: str
+    """day, week or month, as calendar periods in UTC."""
+
+
 class MyUsageOut(BaseModel):
-    day: str
-    today_tokens: int
-    """Tokens spent or held by questions today, counted against the daily budget."""
-    daily_budget: int | None
+    limit: LimitOut
+    """The limit you are held to: your own, or the default."""
+    personal_limit: bool
+    period_start: str
+    resets_at: str
+    used_tokens: int
+    used_cost_usd: float
+    """What your finished model calls used this period, including questions that failed or were stopped."""
+    held_tokens: int
+    held_cost_usd: float
+    """Held for your questions still running, on top of the calls they have finished."""
+    used: float
+    remaining: float
+    """Used, with what is held, and what is left, both in the limit's unit."""
     month_start: str
     questions: int
     input_tokens: int
@@ -164,6 +183,7 @@ def account_router(
     token_exchange: TokenExchange,
     throttle: SignInThrottle,
     limits: SpendingLimits,
+    usage: UsageStore,
     conversations: ConversationStore,
     mailer: Mailer | None,
     email_throttle: SignInThrottle,
@@ -326,33 +346,34 @@ def account_router(
 
     @router.get("/api/account/usage")
     def my_usage(user: User = Depends(sessions.current)) -> MyUsageOut:
-        """What you have spent: today against your budget, and this month by model."""
-        now = datetime.now(timezone.utc)
-        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        rows = conversations.usage_by_model(owner=user.id, since=month_start.isoformat())
+        """What you have spent: this period against your limit, and this month by model.
+
+        Read from the recorded model calls, so a question that failed or was stopped counts
+        for what it used, and deleting a conversation does not take its cost away.
+        """
+        standing = standing_for(
+            usage,
+            user.limit,
+            user.id,
+            fallback_daily_tokens=settings.user_daily_token_budget,
+            held=limits.held_for(user.id),
+        )
+        month_start = usage.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         by_model = []
-        for row in rows:
-            option = find_model(row["model"] or "")
-            cost = option.cost(row["input_tokens"] or 0, row["output_tokens"] or 0) if option else None
+        for row in usage.by_model(user.id, since=month_start):
+            option, spend = find_model(row["model"]), row["spend"]
             by_model.append(
                 ModelUsageOut(
-                    model=row["model"] or "unknown",
-                    label=option.label if option else (row["model"] or "Unknown"),
-                    questions=row["questions"],
-                    input_tokens=row["input_tokens"] or 0,
-                    output_tokens=row["output_tokens"] or 0,
-                    estimated_cost_usd=None if cost is None else round(cost, 6),
+                    model=row["model"],
+                    label=option.label if option else row["model"],
+                    questions=spend.questions,
+                    input_tokens=spend.input_tokens,
+                    output_tokens=spend.output_tokens,
+                    estimated_cost_usd=round(spend.cost_usd, 6) if option else None,
                 )
             )
         return MyUsageOut(
-            day=now.date().isoformat(),
-            today_tokens=limits.user_spent_today(
-                user.id,
-                already_spent=conversations.tokens_since(
-                    owner=user.id, since=now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-                ),
-            ),
-            daily_budget=limits.user_daily_token_budget,
+            **standing_payload(standing),
             month_start=month_start.date().isoformat(),
             questions=sum(item.questions for item in by_model),
             input_tokens=sum(item.input_tokens for item in by_model),

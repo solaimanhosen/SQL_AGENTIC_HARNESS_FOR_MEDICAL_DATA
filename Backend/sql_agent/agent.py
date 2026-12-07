@@ -48,14 +48,20 @@ class AgentStopped(AgentError):
     """The person stopped the question before the answer was finished."""
 
 
+class AgentOverLimit(AgentError):
+    """The run was ended between model calls because the person's usage limit was reached."""
+
+
 def describe_failure(exc: BaseException) -> tuple[str, str] | None:
     """A kind and a message for a failure worth explaining, or None for anything else.
 
     The command line and the HTTP service both use this, so a failure reads the same in
-    each. The kinds are agent, auth, api and connection.
+    each. The kinds are agent, stopped, user_budget, auth, api and connection.
     """
     if isinstance(exc, AgentStopped):
         return "stopped", str(exc)
+    if isinstance(exc, AgentOverLimit):
+        return "user_budget", str(exc)
     if isinstance(exc, AgentError):
         return "agent", str(exc)
     if isinstance(exc, anthropic.AuthenticationError):
@@ -85,6 +91,23 @@ class Turn:
 
 
 @dataclass(frozen=True)
+class ModelCall:
+    """One finished call to the model, as the API reported it."""
+
+    index: int
+    """1 for the question's first call, counting up."""
+    model: str
+    """The model that served it, which the refusal fallback can make differ from the one asked for."""
+    input_tokens: int
+    """Every input token, those read from or written to the prompt cache included."""
+    output_tokens: int
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    tool_calls: int = 0
+    stop_reason: str | None = None
+
+
+@dataclass(frozen=True)
 class AgentResult:
     question: str
     answer: str
@@ -107,6 +130,8 @@ class AgentResult:
     """The dataset the question was answered from."""
     steps: tuple[dict, ...] = ()
     """What the agent did, in order: model calls, thinking summaries and tool calls (steps.py)."""
+    calls: tuple[ModelCall, ...] = ()
+    """Each model call with its own tokens. Their totals are input_tokens and output_tokens."""
 
     @property
     def successful_queries(self) -> tuple[QueryRecord, ...]:
@@ -153,6 +178,9 @@ class SqlAgent:
         effort: str | None = None,
         should_stop: Callable[[], bool] | None = None,
         on_step: Callable[[dict], None] | None = None,
+        on_usage: Callable[[ModelCall], None] | None = None,
+        over_limit: Callable[[], str | None] | None = None,
+        max_tokens: int | None = None,
     ) -> AgentResult:
         """Answer one question, recording every query that ran along the way.
 
@@ -172,6 +200,15 @@ class SqlAgent:
         `should_stop` is asked at every step and every piece of streamed text. Once it says
         yes, the run ends with AgentStopped, which closes the model's stream, so nothing more
         is generated or paid for.
+
+        `on_usage` is called with each model call as it finishes, whatever becomes of the
+        run, so what a question spent is known even if it fails or is stopped.
+
+        `over_limit` is asked after each model call that wants tools run. If it returns a
+        message, the run ends there with AgentOverLimit and that message, before those
+        tools or another call. A call that wrote the answer is never thrown away for it.
+
+        `max_tokens` lowers the output limit of each model call for this question.
         """
         question = (question or "").strip()
         if not question:
@@ -185,7 +222,7 @@ class SqlAgent:
         model = model or self.settings.model
         effort = effort or self.settings.effort
         agent = create_agent(
-            build_chat_model(self.settings, model=model, effort=effort),
+            build_chat_model(self.settings, model=model, effort=effort, max_tokens=max_tokens),
             toolbox.tools(),
             system_prompt=self.system_prompt,
             # Always the API's native structured output, never a tool call standing in for
@@ -197,7 +234,7 @@ class SqlAgent:
         started = time.perf_counter()
         drafts = _DraftReader(on_draft)
         reasoning = _ReasoningReader(recorder)
-        turns = _TurnReader(recorder)
+        turns = _TurnReader(recorder, requested_model=model, on_usage=on_usage, over_limit=over_limit)
         state: dict = {}
         try:
             # The model's output is streamed so the answer can be shown while it is
@@ -259,6 +296,7 @@ class SqlAgent:
             charts=charts,
             dataset=self.dataset.id,
             steps=recorder.snapshot(),
+            calls=tuple(turns.calls),
         )
 
 
@@ -360,8 +398,19 @@ class _TurnReader:
     question and any earlier turns, and none of that is this run's doing.
     """
 
-    def __init__(self, recorder: StepRecorder) -> None:
+    def __init__(
+        self,
+        recorder: StepRecorder,
+        *,
+        requested_model: str = "",
+        on_usage: Callable[[ModelCall], None] | None = None,
+        over_limit: Callable[[], str | None] | None = None,
+    ) -> None:
         self.recorder = recorder
+        self.requested_model = requested_model
+        self.on_usage = on_usage
+        self.over_limit = over_limit
+        self.calls: list[ModelCall] = []
         self._seen: int | None = None
 
     def read(self, messages: list) -> None:
@@ -375,7 +424,27 @@ class _TurnReader:
 
     def _report(self, message: object) -> None:
         calls = getattr(message, "tool_calls", None) or []
-        stop_reason = (getattr(message, "response_metadata", None) or {}).get("stop_reason")
+        metadata = getattr(message, "response_metadata", None) or {}
+        stop_reason = metadata.get("stop_reason")
+        usage = getattr(message, "usage_metadata", None) or {}
+        if usage:
+            # Reported first: the call is paid for whatever is made of its reply below.
+            details = usage.get("input_token_details") or {}
+            call = ModelCall(
+                index=len(self.calls) + 1,
+                model=metadata.get("model_name") or self.requested_model,
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                cache_read_tokens=details.get("cache_read") or 0,
+                cache_write_tokens=(details.get("cache_creation") or 0)
+                + (details.get("ephemeral_5m_input_tokens") or 0)
+                + (details.get("ephemeral_1h_input_tokens") or 0),
+                tool_calls=len(calls),
+                stop_reason=stop_reason,
+            )
+            self.calls.append(call)
+            if self.on_usage is not None:
+                self.on_usage(call)
         if stop_reason == "max_tokens":
             # Its tool calls have not run, and must not: a call cut off part-way can still
             # read as a complete one, with half a statement in it.
@@ -389,7 +458,6 @@ class _TurnReader:
             if text:
                 self.recorder.begin("note", clip(text), status="ok")
 
-        usage = getattr(message, "usage_metadata", None) or {}
         self.recorder.begin(
             "turn",
             _describe_turn(calls),
@@ -397,6 +465,11 @@ class _TurnReader:
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
         )
+        if calls and self.over_limit is not None:
+            # More work was asked for. Its tools have not run, and the next call would cost more.
+            reason = self.over_limit()
+            if reason:
+                raise AgentOverLimit(reason)
 
 
 def _describe_turn(calls: list) -> str:

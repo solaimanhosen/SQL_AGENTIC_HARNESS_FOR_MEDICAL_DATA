@@ -127,7 +127,7 @@ for `localhost`; set it to `false` for plain HTTP on this machine.
 | GET, DELETE, POST | `/api/account/sessions`, `/{id}`, `/revoke-others` | List your sessions and sign them out. |
 | POST | `/api/account/verify-email` | Send yourself another confirmation link. 409 when already confirmed. |
 | POST | `/api/account/google/disconnect` | Disconnect Google; refused for an account with no password. |
-| GET | `/api/account/usage` | Your tokens today against your daily budget, and this month's questions, tokens and estimated cost by model. |
+| GET | `/api/account/usage` | Your usage limit, what you have used of it this period in tokens and dollars, what is held for a question still running, and when it resets; and this month's questions, tokens and estimated cost by model. |
 | GET | `/api/schema` | The documented tables and columns. Identity columns never appear. |
 | GET | `/api/definitions` | Every shared definition with its confirmation status. |
 | GET | `/api/usage` | Questions running now and tokens spent today against the daily budget. |
@@ -211,8 +211,9 @@ Every route under `/api/admin` needs an admin's session (ADR 0008):
 | POST | `/api/admin/jobs/{job}/runs` | Start one, with `{"choices": {...}}` from its fixed list. 409 while another runs |
 | GET | `/api/admin/runs`, `/runs/{id}`, `/runs/{id}/stream` | History, one run with its output, and its output live as server-sent events |
 | POST | `/api/admin/runs/{id}/cancel` | Stop a running check |
-| GET, PATCH, POST | `/api/admin/users`, `/users/{id}`, `/users/{id}/reset-password` | List accounts; change a role or disable; set a temporary password |
-| GET, PATCH | `/api/admin/settings` | Whether anyone may sign up |
+| GET, PATCH, POST | `/api/admin/users`, `/users/{id}`, `/users/{id}/reset-password` | List accounts; change a role, disable, or set a person's own usage limit (`limit: {unit, amount, period}`, or `null` to follow the default); set a temporary password |
+| GET | `/api/admin/usage` | Each person against their limit this period and what they used this month, with the default limit. Numbers only |
+| GET, PATCH | `/api/admin/settings` | Whether anyone may sign up, and the default usage limit (`usage_limit_default`, or `null` to return to the settings' daily token budget) |
 | GET | `/api/admin/datasets` | Each dataset: whether its database is built, its tables, as-of date and conversation count, and which is active |
 | POST | `/api/admin/datasets/{id}/activate` | Answer everyone's questions from this dataset and list only its conversations. 404 for an unknown one, 409 if its database is not built or a question is running. Nothing is deleted |
 
@@ -267,11 +268,23 @@ confirmation link lasts 3 days. Without email settings, an admin resets forgotte
 A question is refused with a 429, before the model is called, when:
 - too many are already running (`too_many_runs`, with a `Retry-After` header);
 - the day's token budget is spent (`daily_budget`), reset at midnight UTC;
-- your own daily budget is spent (`user_budget`);
+- your own usage limit has no room for it (`user_budget`), with the limit, what is left and when it resets;
 - the conversation's token budget is spent (`conversation_budget`), so start a new one.
 
-A question still running counts against both budgets with a 60,000 token reservation until
-it finishes. Request bodies over 16 KB get a 413. Every request, including a refused one, is
+A usage limit is an amount of US dollars or tokens per calendar day, week (from Monday) or
+month, in UTC. An admin sets a default for everyone and, where wanted, a person's own. Until
+a default is set it is `SQL_AGENT_USER_DAILY_TOKEN_BUDGET` tokens per day. Every model call is
+written to `usage_events` in the application database as it finishes, with its tokens and its
+cost at the price table in `sql_agent/models.py`, so what a person has spent survives a
+restart, counts questions that failed or were stopped, and is not reduced by deleting a
+conversation. To start, a question needs room for the 60,000 token reservation, or for what
+that many input tokens cost on the model chosen when the limit is in dollars. A question that
+reaches the limit part-way is ended before its next model call, with `user_budget` and
+nothing saved, so the most a limit can be passed by is one model call. Each call's output is
+also capped at what the limit has left.
+
+A question still running counts against the service's and the conversation's budgets with a
+60,000 token reservation until it finishes. Request bodies over 16 KB get a 413. Every request, including a refused one, is
 appended to `logs/requests.jsonl` with the user's id, and without its body or cookies. Only the origins in
 `SQL_AGENT_CORS_ORIGINS` may call the service from a browser. The daily budget and the
 record of which conversations are answering live in memory, so run one server process. A
@@ -388,7 +401,7 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `SQL_AGENT_CORS_ORIGINS` | `http://localhost:4200` | Comma-separated browser origins allowed to call the service. |
 | `SQL_AGENT_SECURE_COOKIES` | `true` | Send the session cookie over HTTPS only. `false` is for plain HTTP on this machine. |
 | `SQL_AGENT_REGISTRATION` | `open` | Whether anyone may sign up, until an admin changes it. |
-| `SQL_AGENT_USER_DAILY_TOKEN_BUDGET` | `1000000` | Model tokens one person may spend per UTC day. |
+| `SQL_AGENT_USER_DAILY_TOKEN_BUDGET` | `1000000` | Model tokens one person may spend per UTC day, until an admin sets a default usage limit in the console. |
 | `SQL_AGENT_PUBLIC_URL` | `http://localhost:4200` | The address people open. Google returns them here. |
 | `SQL_AGENT_GOOGLE_CLIENT_ID`, `_SECRET` | none | Google sign-in, off unless both are set. The secret is never logged; never commit it. |
 | `SQL_AGENT_SMTP_HOST`, `_USERNAME`, `_PASSWORD` | none | The mail server and its sign-in. Email is off unless these and `SQL_AGENT_MAIL_FROM` are set. The password is never logged; never commit it. |
@@ -420,7 +433,8 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/users.py` | Manage accounts from the command line. |
 | `sql_agent/admin_routes.py`, `jobs.py`, `metrics.py` | The admin console's routes, its fixed checks and their runner, and figures read from the logs. |
 | `sql_agent/conversations.py` | Stores conversations in SQLite: every answer for the interface, and the recent turns a follow-up is shown. |
-| `sql_agent/limits.py` | Concurrency and token budgets for the service. |
+| `sql_agent/limits.py` | Concurrency and token budgets for the service, and what each person's running questions are held to. |
+| `sql_agent/usage.py` | What each person has spent, one row per model call, and the usage limit they are held to. |
 | `sql_agent/requestlog.py` | Logs each HTTP request. |
 | `sql_agent/agent.py` | The agent loop, and the reusable core a web service will call. |
 | `sql_agent/answer.py` | The shape of an answer, its rendering and its self-checks. |

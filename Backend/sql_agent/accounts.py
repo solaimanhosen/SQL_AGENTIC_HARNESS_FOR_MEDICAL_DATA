@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from .appdb import AppDatabase
 from .passwords import check_rules, hash_password, verify_password
+from .usage import InvalidLimit, UsageLimit
 
 ROLES = ("user", "admin")
 MAX_EMAIL_CHARS = 254
@@ -66,6 +67,8 @@ class User:
     last_seen_at: str | None
     caveats_choice: bool | None = None
     """Their own choice to be shown assumptions and caveats, or None if they have not made one."""
+    limit: UsageLimit | None = None
+    """Their own usage limit, or None while they follow the default (usage.py)."""
 
     @property
     def is_admin(self) -> bool:
@@ -218,6 +221,16 @@ class AccountStore:
                     "UPDATE users SET default_model = ?, default_effort = ? WHERE id = ?",
                     (default_model, default_effort, user_id),
                 )
+            return self._require(user_id)
+
+    def set_limit(self, user_id: str, limit: UsageLimit | None) -> User:
+        """Give the person their own usage limit, or None to have them follow the default."""
+        with self._lock:
+            self._require(user_id)
+            self._db.execute(
+                "UPDATE users SET limit_unit = ?, limit_amount = ?, limit_period = ? WHERE id = ?",
+                (None, None, None, user_id) if limit is None else (limit.unit, limit.amount, limit.period, user_id),
+            )
             return self._require(user_id)
 
     def change_password(self, user_id: str, new: str, *, current: str | None) -> None:
@@ -489,4 +502,14 @@ def _user(row: sqlite3.Row) -> User:
         created_at=row["created_at"],
         last_seen_at=row["last_seen_at"],
         caveats_choice=None if row["show_caveats"] is None else bool(row["show_caveats"]),
+        limit=_limit(row),
     )
+
+
+def _limit(row: sqlite3.Row) -> UsageLimit | None:
+    if row["limit_unit"] is None or row["limit_amount"] is None or row["limit_period"] is None:
+        return None
+    try:
+        return UsageLimit(row["limit_unit"], row["limit_amount"], row["limit_period"])
+    except InvalidLimit:
+        return None  # changed by hand to something a limit cannot be: the default applies

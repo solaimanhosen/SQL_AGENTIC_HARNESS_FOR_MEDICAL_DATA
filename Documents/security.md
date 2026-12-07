@@ -58,7 +58,7 @@ Four inputs are assumed hostile, whatever they look like:
 | Expensive models picked by anyone | Admin-only models are refused to everyone else before anything runs | A service test that a user is refused Fable 5.1 and an admin is not |
 | Running commands through the admin console | Every check is a fixed list of arguments in `jobs.py`, run without a shell. The browser names a job and may add only a choice from a fixed list (a dataset, a catalog model, an effort), checked before it becomes an argument. One job at a time, each with a time limit. The paid live evaluation is off unless switched on in `.env`. Every console route needs an admin's session and, for changes, the application header (ADR 0008) | Tests that a user gets 403 and a signed-out request 401 on every console route, that an unlisted choice is refused, that every real job is a fixed command, that the live evaluation is off by default, and that a run times out and can be cancelled |
 | An admin locking everyone out | An admin cannot demote or disable themselves, or remove the last enabled admin | Tests of each refusal |
-| Cost as a denial of service | Before a question reaches the model: a limit on questions running at once, a token budget per UTC day for the service and another per person, and a token budget per conversation. Runs still in progress hold a reservation, so a burst cannot overspend, and a run whose reader left still counts | Unit tests of the ledger, and service tests showing each limit refuses with a 429 before the model is called |
+| Cost as a denial of service | Before a question reaches the model: a limit on questions running at once, a token budget per UTC day for the service, a usage limit per person in dollars or tokens over a day, week or month, and a token budget per conversation. Runs still in progress hold a reservation, so a burst cannot overspend, and a run whose reader left still counts. Each model call is recorded as it finishes, and a question that reaches its person's limit is ended before its next call | Unit tests of the ledger, and service tests showing each limit refuses with a 429 before the model is called |
 | Oversized requests | Bodies over 16 KB are refused whether or not they declare their length, and a question is capped at 2,000 characters | Tests for a declared and an undeclared oversized body |
 | Statistics that read past the row cap | The analytics tools take their own SQL and may read up to `SQL_AGENT_ANALYSIS_MAX_ROWS` rows (100,000 by default), but through the same `run_query`: the same validator, authorizer, read-only connection, time limit and engine limits. Only the computed table reaches the model. A result over the cap is refused, never computed on in part | Every catalogue attack run a second time with the analysis cap, and eight more through the tools themselves, including identity columns named as the value or the group |
 | A statistic or a chart the model made up | Statistics are computed by our code with SciPy. A chart names a query and its columns, and the plotted values are read from that query's recorded rows; one that cannot be resolved is not drawn and becomes a traceability warning | Unit tests of each analysis against values worked out by hand, of chart resolution and of every refusal; two chart checks in the evaluation |
@@ -112,7 +112,7 @@ a sign the source text had been tampered with.
   request log holds client addresses, which are personal data in some jurisdictions.
 - **Registration is open by default.** Anyone who can reach the service can make an
   account, and there is no email check or CAPTCHA, so one person can make many. Each
-  account has its own daily budget and the service's budget still caps the total, but a
+  account has its own usage limit and the service's budget still caps the total, but a
   deployed instance should close registration (`python -m sql_agent.users registration
   closed`) or put the sign-up page behind something that knows its users.
 - **Confirming an email is optional.** Signing up sends a confirmation link, but an
@@ -129,9 +129,10 @@ a sign the source text had been tampered with.
   browsers honour on `http://localhost` only. A deployed instance must sit behind HTTPS, such
   as a reverse proxy or a platform's own front end.
 - **The service's daily budget lives in memory.** A restart resets the service's spending
-  for the day. A person's daily budget and a conversation's budget are rebuilt from the
-  stored answers, so they survive a restart. With several server processes, each keeps its
-  own ledger, so the effective budgets multiply, and each would let the same conversation
+  for the day. What a person has spent is in the application database, one row per model
+  call, and a conversation's budget is rebuilt from its stored answers, so both survive a
+  restart. What a person's running questions are held to is in memory. With several server
+  processes, each keeps its own ledger, so the effective budgets multiply, and each would let the same conversation
   answer two questions at once. One process is the supported deployment for now.
 - **Conversations are stored on disk, with result rows.** `Backend/data/conversations.db`
   holds every question, answer, SQL statement and the rows each query returned, so a
@@ -156,12 +157,16 @@ a sign the source text had been tampered with.
   memory than `run_sql` uses. Lower the cap if the host is small.
 - **Small groups are flagged, not suppressed.** `compare_groups` and `summarize` name any
   group under 20, but still report it. A minimum group size is still a decision to make.
-- **The budget is counted in tokens, not money.** The figures in the evaluation give the
-  cost of a typical question. Set the daily budget with the model's current price in mind.
-  Since people can choose the model, one budget now covers models whose prices differ
-  a hundredfold: a day's tokens on Haiku 5.5 cost far less than the same tokens on Opus.
-  The model and its price are in the catalog, so a budget in dollars is a small change when
-  it is needed.
+- **The service's own budget is counted in tokens, not money.** The figures in the
+  evaluation give the cost of a typical question. Set the daily budget with the model's
+  current price in mind: people can choose the model, and a day's tokens on Haiku 5.5 cost
+  far less than the same tokens on Opus. A person's usage limit can be set in dollars, priced
+  from the catalog, and that is the limit to use when cost is what matters.
+- **A usage limit can be passed by one model call.** A question starts only if the limit has
+  room for a reservation, and is ended between model calls once the limit is reached, but
+  the call in progress is not cut short. Costs are estimates at list prices, not the
+  invoice, and a model that is not in the price table is counted at no cost, so a limit in
+  dollars does not hold it; a limit in tokens does.
 - **The model is chosen by the browser, from a list the service keeps.** The service refuses
   any model or effort not in `sql_agent/models.py`, and any admin-only model, before
   anything runs, so a caller cannot pick an unlisted or older model. Every model sends the

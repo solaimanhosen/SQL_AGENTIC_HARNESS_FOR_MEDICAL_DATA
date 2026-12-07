@@ -52,3 +52,14 @@ def test_native_structured_output_reaches_models_langchain_has_no_profile_for():
     bound = model.bind_tools([], **ProviderStrategy(StructuredAnswer).to_model_kwargs())
     payload = model._get_request_payload([HumanMessage("hi")], **bound.kwargs)
     assert payload["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_the_output_limit_can_be_lowered_for_one_run_but_never_raised():
+    settings = load_settings({})
+
+    def sent(max_tokens):
+        return build_chat_model(settings, max_tokens=max_tokens)._get_request_payload([HumanMessage("hi")])["max_tokens"]
+
+    assert sent(None) == 16_000
+    assert sent(6_000) == 6_000
+    assert sent(500_000) == 16_000

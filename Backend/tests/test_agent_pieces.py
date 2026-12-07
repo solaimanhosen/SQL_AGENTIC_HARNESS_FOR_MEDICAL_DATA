@@ -163,11 +163,11 @@ def offline_agent(sample_db_path, monkeypatch):
 
 def test_a_question_runs_on_the_default_model_unless_another_is_chosen(offline_agent):
     result = offline_agent.answer("How many?")
-    assert offline_agent.built[-1] == {"model": "claude-opus-5", "effort": "high"}
+    assert offline_agent.built[-1] == {"model": "claude-opus-5", "effort": "high", "max_tokens": None}
     assert (result.model, result.effort) == ("claude-opus-5", "high")
 
     result = offline_agent.answer("How many?", model="claude-haiku-5-5", effort="low")
-    assert offline_agent.built[-1] == {"model": "claude-haiku-5-5", "effort": "low"}
+    assert offline_agent.built[-1] == {"model": "claude-haiku-5-5", "effort": "low", "max_tokens": None}
     assert (result.model, result.effort) == ("claude-haiku-5-5", "low")
 
 
@@ -441,3 +441,105 @@ def test_the_older_one_line_events_still_reach_the_command_line(sample_db_path):
     next(tool for tool in box.tools() if tool.name == "run_sql").invoke({"query": "SELECT 1 AS n"})
     assert events == ["sql", "sql_result"]
     assert [step["status"] for step in steps] == ["running", "ok"]
+
+
+# Usage: each model call is reported as it finishes, and a limit can end the run between calls.
+
+
+def _priced_call(tokens, *, calls=(), stop_reason="tool_use", served=None, details=None):
+    message = _model_call("", calls=calls, stop_reason=stop_reason, tokens=tokens)
+    if served:
+        message.response_metadata["model_name"] = served
+    if details:
+        message.usage_metadata["input_token_details"] = details
+    return message
+
+
+def test_each_model_call_is_reported_with_its_own_tokens_and_the_model_that_served_it(offline_agent):
+    question = HumanMessage("How many?")
+    first = _priced_call((900, 40), calls=("run_sql",), served="claude-haiku-5-5")
+    # The refusal fallback can hand a call to another model, and caching splits the input.
+    last = _priced_call(
+        (300, 110),
+        stop_reason="end_turn",
+        served="claude-opus-5-5",
+        details={"cache_read": 200, "cache_creation": 0, "ephemeral_5m_input_tokens": 60},
+    )
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, first]}),
+        ("values", {"messages": [question, first, last], **FINAL}),
+    ]
+    seen = []
+    result = offline_agent.answer("How many?", model="claude-haiku-5-5", on_usage=seen.append)
+
+    assert seen == list(result.calls)
+    assert [(call.index, call.model, call.input_tokens, call.output_tokens, call.tool_calls) for call in seen] == [
+        (1, "claude-haiku-5-5", 900, 40, 1),
+        (2, "claude-opus-5-5", 300, 110, 0),
+    ]
+    assert (seen[0].cache_read_tokens, seen[0].cache_write_tokens) == (0, 0)
+    assert (seen[1].cache_read_tokens, seen[1].cache_write_tokens, seen[1].stop_reason) == (200, 60, "end_turn")
+    assert (result.input_tokens, result.output_tokens) == (1200, 150), "the calls add up to the run's totals"
+
+
+def test_a_call_that_does_not_name_its_model_is_counted_on_the_one_asked_for(offline_agent):
+    question = HumanMessage("How many?")
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, _priced_call((10, 2), stop_reason="end_turn")], **FINAL}),
+    ]
+    assert offline_agent.answer("How many?", model="claude-sonnet-5-5").calls[0].model == "claude-sonnet-5-5"
+
+
+def test_a_run_over_its_limit_ends_before_the_tools_it_asked_for(offline_agent):
+    from sql_agent.agent import AgentOverLimit, describe_failure
+
+    question = HumanMessage("How many?")
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, _priced_call((900, 40), calls=("run_sql",))]}),
+        AssertionError("neither the tools nor another model call may follow"),
+    ]
+    seen, asked = [], []
+
+    def over_limit():
+        asked.append(len(seen))
+        return "You have reached your limit."
+
+    with pytest.raises(AgentOverLimit, match="reached your limit") as stopped:
+        offline_agent.answer("How many?", on_usage=seen.append, over_limit=over_limit)
+    assert asked == [1], "asked once, after the call was reported"
+    assert describe_failure(stopped.value) == ("user_budget", "You have reached your limit.")
+
+
+def test_a_call_that_wrote_the_answer_is_kept_whatever_the_limit_says(offline_agent):
+    question = HumanMessage("How many?")
+    first = _priced_call((900, 40), calls=("run_sql",))
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, first]}),
+        ("values", {"messages": [question, first, _priced_call((300, 110), stop_reason="end_turn")], **FINAL}),
+    ]
+    verdicts = iter([None])  # asked only after the call that wanted tools
+    result = offline_agent.answer("How many?", over_limit=lambda: next(verdicts))
+    assert result.structured.headline == "Seventeen patients have heart disease."
+
+
+def test_a_call_cut_off_at_the_output_limit_is_still_counted(offline_agent):
+    from sql_agent.agent import AgentError
+
+    question = HumanMessage("How many?")
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, _priced_call((900, 16000), calls=("run_sql",), stop_reason="max_tokens")]}),
+    ]
+    seen = []
+    with pytest.raises(AgentError, match="cut off"):
+        offline_agent.answer("How many?", on_usage=seen.append)
+    assert [(call.input_tokens, call.output_tokens, call.stop_reason) for call in seen] == [(900, 16000, "max_tokens")]
+
+
+def test_the_output_limit_for_one_question_reaches_the_model(offline_agent):
+    offline_agent.answer("How many?", max_tokens=6000)
+    assert offline_agent.built[-1]["max_tokens"] == 6000

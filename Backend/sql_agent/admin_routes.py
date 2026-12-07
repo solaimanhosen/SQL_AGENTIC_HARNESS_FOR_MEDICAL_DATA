@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .accounts import AccountError, AccountStore, User
 from .auth import Sessions
@@ -32,6 +32,7 @@ from .conversations import ConversationStore
 from .datasets import DATASETS, ActiveDataset, Dataset, find_dataset
 from .jobs import JobError, JobRunner
 from .limits import SpendingLimits
+from .usage import UsageLimit, UsageStore, effective_limit, standing_for, standing_payload
 from .metrics import request_metrics, run_metrics
 
 TEMPORARY_PASSWORD_BYTES = 12  # 16 characters once encoded
@@ -44,13 +45,41 @@ class StartRun(BaseModel):
     choices: dict[str, str] = Field(default_factory=dict, max_length=4)
 
 
+class LimitIn(BaseModel):
+    """A usage limit: an amount of US dollars or tokens per calendar day, week or month (UTC)."""
+
+    unit: str = Field(pattern=r"^(usd|tokens)$")
+    amount: float = Field(gt=0)
+    period: str = Field(pattern=r"^(day|week|month)$")
+
+    @model_validator(mode="after")
+    def _within_range(self) -> "LimitIn":
+        self.limit()  # an amount out of range is refused here, as any invalid request is
+        return self
+
+    def limit(self) -> UsageLimit:
+        return UsageLimit(self.unit, self.amount, self.period)
+
+
 class UserChange(BaseModel):
+    """Fields left out are not changed. `limit: null` has the person follow the default."""
+
     role: str | None = Field(default=None, pattern=r"^(user|admin)$")
     disabled: bool | None = None
+    limit: LimitIn | None = None
 
 
 class SettingsChange(BaseModel):
-    registration_open: bool
+    """Fields left out are not changed. `usage_limit_default: null` returns to the settings' own."""
+
+    registration_open: bool | None = None
+    usage_limit_default: LimitIn | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> "SettingsChange":
+        if not self.model_fields_set:
+            raise ValueError("Send registration_open, usage_limit_default, or both.")
+        return self
 
 
 class SelfChange(Exception):
@@ -77,6 +106,7 @@ def admin_router(
     accounts: AccountStore,
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
     sessions: Sessions,
     jobs: JobRunner,
     google_enabled: bool,
@@ -89,6 +119,16 @@ def admin_router(
 
     def registration_open() -> bool:
         return accounts.registration_open(default=settings.registration_open)
+
+    def settings_out() -> dict:
+        default = usage.default_limit()
+        in_force, _ = effective_limit(None, default, settings.user_daily_token_budget)
+        return {
+            "registration_open": registration_open(),
+            # What an admin set, or null while the settings' daily token budget is the default.
+            "usage_limit_default": None if default is None else default.as_dict(),
+            "usage_limit_in_force": in_force.as_dict(),
+        }
 
     def dataset_status(dataset: Dataset, counts: dict[str, int]) -> dict:
         """Whether the dataset is built and readable, and how many conversations it keeps."""
@@ -281,8 +321,54 @@ def admin_router(
             accounts.set_role(user_id, body.role)
         if body.disabled is not None:
             accounts.set_disabled(user_id, body.disabled)
+        if "limit" in body.model_fields_set:
+            accounts.set_limit(user_id, None if body.limit is None else body.limit.limit())
         updated = accounts.get_user(user_id)
-        return {"id": updated.id, "role": updated.role, "disabled": updated.disabled}
+        return {
+            "id": updated.id,
+            "role": updated.role,
+            "disabled": updated.disabled,
+            "limit": None if updated.limit is None else updated.limit.as_dict(),
+        }
+
+    @router.get("/usage")
+    def usage_of_everyone() -> dict:
+        """Each person against their limit this period, and what they used this month. Numbers only."""
+        month_start = usage.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        month = usage.by_user(since=month_start)
+        people = []
+        for user in accounts.list_users():
+            standing = standing_for(
+                usage,
+                user.limit,
+                user.id,
+                fallback_daily_tokens=settings.user_daily_token_budget,
+                held=limits.held_for(user.id),
+            )
+            spend = month.get(user.id)
+            people.append(
+                {
+                    "id": user.id,
+                    "email": user.email,
+                    "name": user.name,
+                    "role": user.role,
+                    "disabled": user.disabled,
+                    **standing_payload(standing),
+                    "month_questions": spend.questions if spend else 0,
+                    "month_tokens": spend.tokens if spend else 0,
+                    "month_cost_usd": round(spend.cost_usd, 6) if spend else 0.0,
+                }
+            )
+        everyone = list(month.values())
+        return {
+            "month_start": month_start.date().isoformat(),
+            "default": settings_out(),
+            "people": people,
+            # Everyone's month, including accounts since removed and questions from before accounts.
+            "month_questions": sum(spend.questions for spend in everyone),
+            "month_tokens": sum(spend.tokens for spend in everyone),
+            "month_cost_usd": round(sum(spend.cost_usd for spend in everyone), 6),
+        }
 
     @router.post("/users/{user_id}/reset-password")
     def reset_password(user_id: str = UserId) -> dict:
@@ -323,12 +409,15 @@ def admin_router(
 
     @router.get("/settings")
     def get_settings() -> dict:
-        return {"registration_open": registration_open()}
+        return settings_out()
 
     @router.patch("/settings")
     def change_settings(body: SettingsChange) -> dict:
-        accounts.set_registration(body.registration_open)
-        return {"registration_open": registration_open()}
+        if body.registration_open is not None:
+            accounts.set_registration(body.registration_open)
+        if "usage_limit_default" in body.model_fields_set:
+            usage.set_default_limit(None if body.usage_limit_default is None else body.usage_limit_default.limit())
+        return settings_out()
 
     return router
 

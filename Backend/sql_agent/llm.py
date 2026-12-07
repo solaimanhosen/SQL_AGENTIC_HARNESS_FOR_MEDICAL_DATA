@@ -18,7 +18,9 @@ REFUSAL_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ADAPTIVE_THINKING = {"type": "adaptive", "display": "summarized"}
 
 
-def build_chat_model(settings: Settings, *, model: str | None = None, effort: str | None = None) -> ChatAnthropic:
+def build_chat_model(
+    settings: Settings, *, model: str | None = None, effort: str | None = None, max_tokens: int | None = None
+) -> ChatAnthropic:
     """Return a ChatAnthropic client for one run.
 
     `model` and `effort` are the choice for this question; either left out falls back to
@@ -26,7 +28,8 @@ def build_chat_model(settings: Settings, *, model: str | None = None, effort: st
     catalog (models.resolve_choice).
 
     max_tokens is always explicit. Left unset, langchain-anthropic would request the
-    model's full 128K output cap, which is too large for non-streaming calls.
+    model's full 128K output cap, which is too large for non-streaming calls. A caller may
+    lower it for one run, such as to what is left of a person's usage limit, never raise it.
     """
     model = model or settings.model
     option = find_model(model)
@@ -37,7 +40,7 @@ def build_chat_model(settings: Settings, *, model: str | None = None, effort: st
 
     return ChatAnthropic(
         model=model,
-        max_tokens=settings.max_tokens,
+        max_tokens=settings.max_tokens if max_tokens is None else max(1, min(settings.max_tokens, max_tokens)),
         reasoning_effort=effort or settings.effort,
         thinking=ADAPTIVE_THINKING,
         **kwargs,

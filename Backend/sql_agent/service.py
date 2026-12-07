@@ -50,7 +50,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .account_routes import InvalidCredentials, account_router
 from .admin_routes import DatasetError, SelfChange, admin_router
 from .accounts import AccountError, AccountStore, User
-from .agent import AgentError, AgentResult, SqlAgent, Turn, describe_failure
+from .agent import AgentError, AgentOverLimit, AgentResult, AgentStopped, ModelCall, SqlAgent, Turn, describe_failure
 from .appdb import AppDatabase
 from .auth import CSRF_HEADER, CsrfGuard, NotAllowed, NotSignedIn, Sessions, SignInThrottle, Throttled
 from .config import Settings, load_settings
@@ -70,11 +70,21 @@ from .conversations import (
 )
 from .limits import LimitExceeded, Reservation, SpendingLimits
 from .mailer import Mailer, load_mailer
-from .models import ModelChoiceError, available_models, resolve_choice
+from .models import ModelChoiceError, available_models, call_cost, find_model, resolve_choice
 from .requestlog import RequestLogMiddleware
 from .payload import AnswerOut, DefinitionOut, answer_payload, definition_payload
 from .report import CONTENT_SECURITY_POLICY, render_report, report_filename
 from .runlog import log_run
+from .usage import (
+    WHOLE_QUESTION,
+    UsageLimit,
+    UsageStore,
+    describe_reset,
+    period_end,
+    period_start,
+    refusal,
+    standing_for,
+)
 
 MAX_QUESTION_CHARS = 2_000
 # A question of the longest allowed length, in any script, fits well inside this.
@@ -83,9 +93,13 @@ CONVERSATION_ID_PATTERN = r"^[0-9a-f]{32}$"
 
 logger = logging.getLogger(__name__)
 
+# The least output a model call is given. A question whose limit leaves less than this is
+# refused before it starts, since a reply cut off that short is paid for and useless.
+MIN_OUTPUT_TOKENS = 4_000
+
 # What each kind of failure means to a caller. The agent could not answer the question as
 # asked, or the model provider failed, which is not the caller's fault.
-FAILURE_STATUS = {"agent": 422, "stopped": 409, "auth": 502, "api": 502, "connection": 503}
+FAILURE_STATUS = {"agent": 422, "stopped": 409, "user_budget": 429, "auth": 502, "api": 502, "connection": 503}
 
 
 class AskRequest(BaseModel):
@@ -329,6 +343,7 @@ def create_app(
         mailer = load_mailer()
     sessions = Sessions(accounts)
     limits = SpendingLimits.from_settings(settings) if limits is None else limits
+    usage_store = UsageStore(conversations.database)
     jobs = JobRunner(conversations.database) if jobs is None else jobs
     # Streaming runs outlive their connection, so they are held here until they finish.
     background: set[asyncio.Task] = set()
@@ -614,10 +629,10 @@ def create_app(
     async def ask(request: AskRequest, user: User = signed_in) -> AnswerOut:
         choice = _choose(settings, request, user)
         dataset, agent = in_use()
-        claim = _claim(conversations, limits, request.conversation_id, user, dataset.id)
+        claim = _claim(conversations, limits, usage_store, settings, request.conversation_id, user, dataset.id, choice)
         running[claim.conversation_id] = claim
         try:
-            return await _run(agent, conversations, limits, claim, request.question, choice=choice)
+            return await _run(agent, conversations, limits, usage_store, claim, request.question, choice=choice)
         finally:
             running.pop(claim.conversation_id, None)
 
@@ -633,9 +648,9 @@ def create_app(
         # The run keeps the agent of the dataset it claimed the conversation on.
         choice = _choose(settings, request, user)
         dataset, agent = in_use()
-        claim = _claim(conversations, limits, request.conversation_id, user, dataset.id)
+        claim = _claim(conversations, limits, usage_store, settings, request.conversation_id, user, dataset.id, choice)
         running[claim.conversation_id] = claim
-        events = _start(agent, conversations, limits, claim, request.question, background, choice, running)
+        events = _start(agent, conversations, limits, usage_store, claim, request.question, background, choice, running)
         return StreamingResponse(
             _relay(events, claim.conversation_id, claim.turn, claim.dataset),
             media_type="text/event-stream",
@@ -652,6 +667,7 @@ def create_app(
             token_exchange=token_exchange,
             throttle=throttle or SignInThrottle(),
             limits=limits,
+            usage=usage_store,
             conversations=conversations,
             mailer=mailer,
             email_throttle=email_throttle
@@ -669,6 +685,7 @@ def create_app(
             accounts=accounts,
             conversations=conversations,
             limits=limits,
+            usage=usage_store,
             sessions=sessions,
             jobs=jobs,
             google_enabled=google is not None,
@@ -677,6 +694,7 @@ def create_app(
     )
     app.state.accounts = accounts
     app.state.conversations = conversations
+    app.state.usage = usage_store
     app.state.jobs = jobs
     app.state.active_dataset = active
     app.state.agents = pool
@@ -734,11 +752,6 @@ class _Choice:
     effort: str
 
 
-def utc_midnight() -> str:
-    """The start of today in UTC, as stored times are written."""
-    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-
-
 def _defaults(settings: Settings, user: User) -> tuple[str, str]:
     """Where a new chat starts: the person's own default if it is still offered to them."""
     if user.default_model:
@@ -782,28 +795,89 @@ class _Claim:
     """Set when the person presses Stop; the agent ends at its next step."""
     dataset: str = SYNTHEA.id
     """The dataset the conversation belongs to, and the run answers from."""
+    limit: UsageLimit | None = None
+    """The usage limit the person was held to when the question started."""
+    max_tokens: int | None = None
+    """The output limit for each model call, lowered to what the person's limit has left."""
 
 
 def _claim(
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
+    settings: Settings,
     conversation_id: str | None,
     user: User,
-    dataset: str = SYNTHEA.id,
+    dataset: str,
+    choice: _Choice,
 ) -> _Claim:
-    """Claim the conversation, then the budget, releasing the conversation if that fails."""
+    """Claim the conversation, then the budget, releasing the conversation if that fails.
+
+    The person's own limit is checked against what they have spent this period, which is
+    read from the stored usage, and what their questions still running are held to. A
+    question is held to the service's reserve of tokens, or what that many input tokens cost
+    on the model chosen, so a limit in dollars has more room for a cheaper model.
+    """
     conversation_id, history, turn = conversations.begin(conversation_id, owner=user.id, dataset=dataset)
+    hold_usd = call_cost(choice.model, limits.reserve_tokens, 0)
+    granted: dict = {}
+
+    def check_user(held_tokens: int, held_usd: float) -> None:
+        standing = standing_for(
+            usage,
+            user.limit,
+            user.id,
+            fallback_daily_tokens=settings.user_daily_token_budget,
+            held=(held_tokens, held_usd),
+        )
+        limit = standing.limit
+        hold = hold_usd if limit.unit == "usd" else limits.reserve_tokens
+        reason = refusal(standing, hold=hold)
+        if reason is not None:
+            raise LimitExceeded("user_budget", reason)
+        # What is left for this question once every other one has its hold.
+        room = limit.amount - (standing.used - hold)
+        cap = _output_cap(limit, room, choice.model, settings.max_tokens)
+        if cap < min(MIN_OUTPUT_TOKENS, settings.max_tokens):
+            raise LimitExceeded(
+                "user_budget",
+                f"What is left of your limit of {limit.describe()} is too little for an answer on this model. "
+                f"It resets on {describe_reset(standing.resets_at)}.",
+            )
+        granted.update(limit=limit, max_tokens=cap)
+
     try:
         reservation = limits.reserve(
             conversation_id,
             already_spent=conversations.tokens_spent(conversation_id),
             user_id=user.id,
-            user_spent_today=conversations.tokens_since(owner=user.id, since=utc_midnight()),
+            hold_usd=hold_usd,
+            check_user=check_user,
         )
-    except LimitExceeded:
+    except BaseException:
         conversations.finish(conversation_id, None)
         raise
-    return _Claim(conversation_id, history, turn, reservation, user.id, dataset=dataset)
+    return _Claim(
+        conversation_id,
+        history,
+        turn,
+        reservation,
+        user.id,
+        dataset=dataset,
+        limit=granted.get("limit"),
+        max_tokens=granted.get("max_tokens"),
+    )
+
+
+def _output_cap(limit: UsageLimit, room: float, model: str, ceiling: int) -> int:
+    """The most output tokens one model call may be given: the usual ceiling, or what `room`
+    buys if that is less. A model with no price is not capped by a limit in dollars."""
+    if limit.unit == "tokens":
+        return int(min(ceiling, max(0.0, room)))
+    option = find_model(model)
+    if option is None or option.output_price <= 0:
+        return ceiling
+    return int(min(ceiling, max(0.0, room) / option.output_price * 1_000_000))
 
 
 STREAM_DESCRIPTION = """Server-sent events, read with fetch because the request is a POST.
@@ -827,6 +901,7 @@ async def _run(
     agent: SqlAgent,
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
     claim: _Claim,
     question: str,
     on_step: Callable[[dict], None] | None = None,
@@ -834,10 +909,53 @@ async def _run(
     *,
     choice: _Choice,
 ) -> AnswerOut:
-    """Answer one claimed question, then store it, release its conversation and settle its budget."""
+    """Answer one claimed question, then store it, release its conversation and settle its budget.
+
+    Each model call is written to the person's usage as it finishes, so a question that
+    fails or is stopped has still recorded what it spent.
+    """
     result = answer = None
+    outcome = "failed"
     steps: list[dict] = []
     places: dict[int, int] = {}
+    recorded = 0
+
+    def record_call(call: ModelCall) -> None:
+        nonlocal recorded
+        usage.record(
+            user_id=claim.user_id,
+            conversation_id=claim.conversation_id,
+            turn=claim.turn,
+            dataset=claim.dataset,
+            model=call.model,
+            call_index=call.index,
+            input_tokens=call.input_tokens,
+            output_tokens=call.output_tokens,
+            cache_read_tokens=call.cache_read_tokens,
+            cache_write_tokens=call.cache_write_tokens,
+            cost_usd=call_cost(
+                call.model,
+                call.input_tokens,
+                call.output_tokens,
+                cache_read_tokens=call.cache_read_tokens,
+                cache_write_tokens=call.cache_write_tokens,
+            ),
+        )
+        recorded += 1
+
+    def over_limit() -> str | None:
+        # Asked between model calls. What the person has really spent decides, not what is held.
+        limit = claim.limit
+        if limit is None:
+            return None
+        now = usage.now()
+        spent = usage.spent(claim.user_id, since=period_start(limit.period, now))
+        if spent.in_unit(limit.unit) < limit.amount:
+            return None
+        return (
+            f"This question was stopped because it reached your limit of {limit.describe()}. "
+            f"It resets on {describe_reset(period_end(limit.period, now))}. Nothing was saved for it."
+        )
 
     def record_step(step: dict) -> None:
         # A step is reported again when it changes, and the latest report replaces the last.
@@ -863,10 +981,31 @@ async def _run(
             choice,
             claim.user_id,
             claim.stop.is_set,
+            record_call,
+            over_limit,
+            claim.max_tokens,
         )
         answer = answer_payload(result, agent.layer, conversation_id=claim.conversation_id, turn=claim.turn)
+        outcome = "answered"
         return answer
+    except (AgentStopped, AgentOverLimit):
+        outcome = "stopped"
+        raise
     finally:
+        if result is not None and not recorded and result.input_tokens + result.output_tokens > 0:
+            # An agent that does not report its calls one by one: the question is one event.
+            usage.record(
+                user_id=claim.user_id,
+                conversation_id=claim.conversation_id,
+                turn=claim.turn,
+                dataset=claim.dataset,
+                model=result.model,
+                call_index=WHOLE_QUESTION,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+                cost_usd=call_cost(result.model, result.input_tokens, result.output_tokens),
+            )
+        usage.close_question(claim.conversation_id, claim.turn, outcome)
         if answer is None:
             conversations.finish(claim.conversation_id, None)
         else:
@@ -925,6 +1064,9 @@ def _answer_and_log(
     choice: _Choice,
     user_id: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_usage: Callable[[ModelCall], None] | None = None,
+    over_limit: Callable[[], str | None] | None = None,
+    max_tokens: int | None = None,
 ) -> AgentResult:
     result = agent.answer(
         question,
@@ -934,6 +1076,9 @@ def _answer_and_log(
         model=choice.model,
         effort=choice.effort,
         should_stop=should_stop,
+        on_usage=on_usage,
+        over_limit=over_limit,
+        max_tokens=max_tokens,
     )
     if agent.settings.log_path is not None:
         log_run(result, agent.settings.log_path, conversation_id=conversation_id, user_id=user_id)
@@ -944,6 +1089,7 @@ def _start(
     agent: SqlAgent,
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
     claim: _Claim,
     question: str,
     background: set[asyncio.Task],
@@ -974,7 +1120,7 @@ def _start(
 
     async def run() -> None:
         try:
-            answer = await _run(agent, conversations, limits, claim, question, on_step, on_draft, choice=choice)
+            answer = await _run(agent, conversations, limits, usage, claim, question, on_step, on_draft, choice=choice)
             events.put_nowait(("answer", answer.model_dump(mode="json")))
         except (AgentError, anthropic.APIError) as exc:
             status, kind, message = _failure(exc)

@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
+
+from .models import call_cost
 
 # The schema as v3.0.0 created it. A file it wrote has user_version 0; this is version 1.
 SCHEMA = """
@@ -42,10 +45,59 @@ CREATE TABLE IF NOT EXISTS turns (
 CREATE INDEX IF NOT EXISTS conversations_by_use ON conversations(updated_at);
 """
 
+def _add_usage(db: sqlite3.Connection) -> None:
+    """9: what each person spends, one row per model call, and the limit they are held to.
+
+    Usage rows name their conversation but are not tied to it, so deleting a conversation
+    does not erase what it cost. A limit of NULL means the person follows the default.
+
+    Every answer already stored becomes one row for its whole question, priced at the price
+    table as it stands when the file is upgraded, so nobody's period starts again from
+    nothing. An answer whose model is no longer in the table is counted at no cost.
+    """
+    db.execute(
+        """
+        CREATE TABLE usage_events (
+            id INTEGER PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            user_id TEXT,
+            conversation_id TEXT,
+            turn INTEGER,
+            dataset TEXT,
+            model TEXT NOT NULL,
+            call_index INTEGER NOT NULL DEFAULT 0,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_usd REAL NOT NULL DEFAULT 0,
+            outcome TEXT NOT NULL DEFAULT 'running'
+                CHECK (outcome IN ('running', 'answered', 'failed', 'stopped'))
+        )
+        """
+    )
+    db.execute("CREATE INDEX usage_events_by_user ON usage_events(user_id, created_at)")
+    db.execute("CREATE INDEX usage_events_by_question ON usage_events(conversation_id, turn)")
+    db.execute("ALTER TABLE users ADD COLUMN limit_unit TEXT CHECK (limit_unit IN ('usd', 'tokens'))")
+    db.execute("ALTER TABLE users ADD COLUMN limit_amount REAL")
+    db.execute("ALTER TABLE users ADD COLUMN limit_period TEXT CHECK (limit_period IN ('day', 'week', 'month'))")
+    stored = db.execute(
+        "SELECT t.created_at, c.owner, t.conversation_id, t.turn, c.dataset,"
+        " COALESCE(json_extract(t.answer_json, '$.model'), 'unknown') AS model, t.input_tokens, t.output_tokens"
+        " FROM turns t JOIN conversations c ON c.id = t.conversation_id ORDER BY t.created_at"
+    ).fetchall()
+    db.executemany(
+        "INSERT INTO usage_events (created_at, user_id, conversation_id, turn, dataset, model, call_index,"
+        " input_tokens, output_tokens, cost_usd, outcome) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'answered')",
+        [(*row, call_cost(row[5], row[6], row[7])) for row in stored],
+    )
+
+
 # Each entry takes the schema one version further: the first gives version 2. They only
 # ever add, so a file written by any earlier version upgrades in place when it is opened.
+# An entry is SQL, or a function given the connection when a step needs more than SQL.
 # Never edit one that has shipped; add a new one.
-MIGRATIONS: tuple[str, ...] = (
+MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
     # 2: pinning. NULL means not pinned; otherwise when it was pinned, newest pin first.
     "ALTER TABLE conversations ADD COLUMN pinned_at TEXT;",
     # 3: the model and effort of the latest answer, so reopening restores the picker.
@@ -129,6 +181,7 @@ MIGRATIONS: tuple[str, ...] = (
     # not chosen, so their role decides: shown to an admin, not to a user. 1 and 0 are their
     # own choice, which a later change of role leaves alone.
     "ALTER TABLE users ADD COLUMN show_caveats INTEGER;",
+    _add_usage,
 )
 SCHEMA_VERSION = 1 + len(MIGRATIONS)
 
@@ -166,8 +219,14 @@ class AppDatabase:
             if max(version, 1) < number:
                 # One transaction per step, so a failed step leaves the file at the last good one.
                 try:
-                    db.executescript(f"BEGIN; {script} PRAGMA user_version = {number}; COMMIT;")
-                except sqlite3.Error:
+                    if callable(script):
+                        db.execute("BEGIN")
+                        script(db)
+                        db.execute(f"PRAGMA user_version = {number}")
+                        db.execute("COMMIT")
+                    else:
+                        db.executescript(f"BEGIN; {script} PRAGMA user_version = {number}; COMMIT;")
+                except BaseException:
                     if db.in_transaction:
                         db.execute("ROLLBACK")
                     raise
