@@ -135,7 +135,8 @@ CATALOG: tuple[ModelOption, ...] = (
         admin_only=True,
     ),
     # Self-hosted, chosen on 7 December 2026 (Documents/local-models.md). Offered only while
-    # SQL_AGENT_LOCAL_MODEL_URL is set. No per-token price: the cost is the server's time.
+    # SQL_AGENT_LOCAL_MODEL_URL is set and the server holds them. No per-token price, and the
+    # server is the client's own, so a question is counted at $0 (decided 8 December 2026).
     ModelOption(
         id="qwen3.8-27b-local",
         label="Qwen3.8 27B (self-hosted)",
@@ -145,6 +146,7 @@ CATALOG: tuple[ModelOption, ...] = (
         cache_read_price=0.0,
         efforts=("high",),
         refusal_fallback=False,
+        evaluated="96.2% Synthea, 96.0% UM over one repeat at 8-bit on one L40S GPU, 8 December 2026",
         provider="local",
     ),
     ModelOption(
@@ -156,6 +158,7 @@ CATALOG: tuple[ModelOption, ...] = (
         cache_read_price=0.0,
         efforts=("high",),
         refusal_fallback=False,
+        evaluated="61.5% Synthea, 80.0% UM over one repeat at 8-bit on one L40S GPU, 8 December 2026",
         provider="local",
     ),
 )

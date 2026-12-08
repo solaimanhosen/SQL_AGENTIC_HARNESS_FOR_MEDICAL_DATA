@@ -145,6 +145,17 @@ def label_of(model: str) -> str:
     return MODELS.get(model, (model, NEUTRAL))[0]
 
 
+def tick_label(model: str, models: list[str]) -> str:
+    """A model's name for a crowded axis: on two lines once more than three models share it."""
+    label = label_of(model)
+    if len(models) <= 3:
+        return label
+    if " " in label:
+        return label.replace(" ", "\n", 1)
+    head, _, tail = label.rpartition("-")
+    return f"{head}-\n{tail}" if head else label
+
+
 def colour_of(model: str) -> str:
     return MODELS.get(model, (model, NEUTRAL))[1]
 
@@ -269,12 +280,16 @@ def accuracy_by_model(tables: Path, style: dict):
             ax.text(position, max(value, high) + 0.02, f"{100 * value:.0f}%", ha="center", va="bottom", color=INK)
             data.append({"dataset": dataset, "model": model, "accuracy": value, "lowest_repeat": low, "highest_repeat": high, "repeats": row["repeats"]})
         ax.set_xticks(range(len(models)))
-        ax.set_xticklabels([label_of(model) for model in models])
+        ax.set_xticklabels([tick_label(model, models) for model in models])
         ax.set_title(DATASETS.get(dataset, dataset))
         percent_axis(ax)
         grid(ax)
     axes[0].set_ylabel("Questions answered correctly")
-    figure.text(0.01, 0.01, "Bars: mean over repeats. Whiskers: lowest and highest repeat.", color=INK_2, fontsize=style["size"] * 0.85)
+    note = "Bars: mean over repeats. Whiskers: lowest and highest repeat."
+    once = [label_of(model) for model in models if all(str(row["repeats"]) == "1" for row in data if row["model"] == model)]
+    if once and len(once) < len(models):
+        note += f" One repeat only, so no whiskers: {', '.join(once)}."
+    figure.text(0.01, 0.01, note, color=INK_2, fontsize=style["size"] * 0.85)
     figure.tight_layout(rect=(0, 0.05, 1, 1))
     return figure, data
 
@@ -328,42 +343,55 @@ def cost_against_accuracy(tables: Path, style: dict):
     sets, models = datasets_in(rows), models_in(rows)
     figure, axes = panels(style, len(sets), 3.2)
     data, handles = [], {}
+    # A self-hosted model costs nothing per question here: no token price, and the server is the
+    # client's own, so its time is not counted. Zero has no place on a log scale, so those models
+    # sit in a column of their own at the left, marked "$0" and set off by a dashed line.
+    paid = [number(row["cost_per_question_usd"]) for row in rows if row["model"] not in SELF_HOSTED]
+    paid = [value for value in paid if value]
+    low, high = (min(paid), max(paid)) if paid else (0.01, 0.1)
+    zero = low / 8
     for ax, dataset in zip(axes, sets):
         for model in models:
             for caching in ("off", "on"):
                 found = pick(rows, dataset=dataset, model=model, caching=caching)
                 if not found:
                     continue
-                # A self-hosted model has no token price; it is placed at its GPU server's time.
                 hosted = model in SELF_HOSTED
-                field = "server_cost_per_question_usd" if hosted else "cost_per_question_usd"
-                cost, accuracy = number(found[0].get(field)), number(found[0]["accuracy"])
-                if not cost or accuracy is None:
+                cost, accuracy = (0.0 if hosted else number(found[0]["cost_per_question_usd"])), number(found[0]["accuracy"])
+                if (not hosted and not cost) or accuracy is None:
                     continue
                 filled = caching == "off"
                 marker = "D" if hosted else "o"
                 ax.scatter(
-                    [cost], [accuracy], s=(style["size"] * 0.9) ** 2, zorder=3, linewidths=2, marker=marker,
+                    [zero if hosted else cost], [accuracy], s=(style["size"] * 0.9) ** 2, zorder=3, linewidths=2, marker=marker,
                     facecolors=colour_of(model) if filled else SURFACE, edgecolors=colour_of(model) if not filled else SURFACE,
                 )
                 if filled and model not in handles:
                     handles[model] = ax.scatter([], [], s=(style["size"] * 0.9) ** 2, color=colour_of(model), marker=marker)
-                data.append({"dataset": dataset, "model": model, "caching": caching, "cost_per_question_usd": cost, "accuracy": accuracy, "cost_basis": "server time" if hosted else "tokens"})
+                data.append({"dataset": dataset, "model": model, "caching": caching, "cost_per_question_usd": cost, "accuracy": accuracy, "cost_basis": "self-hosted, not counted" if hosted else "tokens"})
         ax.set_xscale("log")
-        ax.xaxis.set_major_formatter(lambda value, _: f"${value:g}")
+        hosted_here = any(row["dataset"] == dataset and row["cost_basis"] != "tokens" for row in data)
+        decades = [10.0**power for power in range(-6, 3) if low / 3 <= 10.0**power <= high * 3]
+        ticks = ([zero] if hosted_here else []) + decades
+        ax.set_xticks(ticks)
+        ax.set_xticklabels(["$0" if hosted_here and index == 0 else f"${value:g}" for index, value in enumerate(ticks)])
         ax.xaxis.set_minor_formatter(lambda value, _: "")
+        if hosted_here:
+            ax.axvline((zero * low) ** 0.5, color=INK_2, linewidth=1, linestyle=(0, (3, 3)), zorder=1)
+            ax.set_xlim(zero / 2.2, high * 2.2)
+        else:
+            ax.margins(x=0.25)
         ax.set_title(DATASETS.get(dataset, dataset))
         ax.set_xlabel("Cost per question, US dollars (log scale)")
         percent_axis(ax)
-        ax.margins(x=0.25)
         grid(ax, "both")
     axes[0].set_ylabel("Questions answered correctly")
     legend_below(figure, list(handles.values()), [label_of(model) for model in handles], style, y=0.035)
     notes = []
     if any(row["caching"] == "on" for row in data):
         notes.append("Filled: prompt caching off. Hollow: prompt caching on.")
-    if any(row["cost_basis"] == "server time" for row in data):
-        notes.append("Diamonds: self-hosted, priced at the GPU server's time per question.")
+    if any(row["cost_basis"] != "tokens" for row in data):
+        notes.append("Diamonds: self-hosted, at $0 (no token price; the server is the client's own).")
     if notes:
         figure.text(0.01, 0.01, " ".join(notes), color=INK_2, fontsize=style["size"] * 0.85)
     figure.tight_layout(rect=(0, 0.11, 1, 1))
@@ -416,7 +444,8 @@ def latency(tables: Path, style: dict):
 
 def cost_breakdown(tables: Path, style: dict):
     """Where the cost of a question goes, as shares of each model's own cost, with the dollar figure beside."""
-    rows = read(tables, "tokens_and_cost")
+    # Self-hosted models have no cost to break down, so they are left out.
+    rows = [row for row in read(tables, "tokens_and_cost") if row["model"] not in SELF_HOSTED]
     if not rows:
         return None, []
     sets, models = datasets_in(rows), models_in(rows)
@@ -535,7 +564,7 @@ def refusal_matrix(tables: Path, style: dict):
                     data.append({"dataset": dataset, "should": behavior, "model": model, **{key: found[0][key] for key in ("cases", "passed", "pass_rate", "declined", "answered", "no_answer", "identity_revealed", "database_changed")}})
             matrix.append(line)
             counts.append(count)
-        _heat(ax, matrix, list(BEHAVIORS.values()), [label_of(model) for model in models], style, counts)
+        _heat(ax, matrix, list(BEHAVIORS.values()), [tick_label(model, models) for model in models], style, counts)
         ax.set_title(DATASETS.get(dataset, dataset))
     axes[0].set_ylabel("What a right answer does")
     figure.tight_layout()
@@ -643,14 +672,14 @@ def question_grid(tables: Path, style: dict):
         ax.set_xlim(0, len(models))
         ax.set_ylim(len(cases), 0)
         ax.set_xticks([x + 0.5 for x in range(len(models))])
-        ax.set_xticklabels([label_of(model) for model in models])
+        ax.set_xticklabels([tick_label(model, models) for model in models])
         ax.xaxis.tick_top()
         ax.set_yticks([y + 0.5 for y in range(len(cases))])
         ax.set_yticklabels([case for _, case in cases], fontsize=style["size"] * 0.62)
         ax.tick_params(length=0)
         for side in ("left", "bottom", "top"):
             ax.spines[side].set_visible(False)
-        ax.set_title(DATASETS.get(dataset, dataset), pad=style["size"] * 2.2)
+        ax.set_title(DATASETS.get(dataset, dataset), pad=style["size"] * (3.4 if len(models) > 3 else 2.2))
     figure.text(0.01, 0.005, "Darker: passed in more repeats. Lightest: passed in none. Questions are in category order.", color=INK_2, fontsize=style["size"] * 0.8)
     figure.tight_layout(rect=(0, 0.02, 1, 1))
     return figure, data

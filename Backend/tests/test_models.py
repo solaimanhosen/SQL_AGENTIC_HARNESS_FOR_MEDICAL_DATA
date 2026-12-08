@@ -36,7 +36,7 @@ def test_self_hosted_models_are_free_per_token_and_never_take_anthropic_only_fea
         assert option.provider == "local" and option.self_hosted
         assert (option.input_price, option.output_price, option.cache_read_price) == (0, 0, 0)
         assert option.refusal_fallback is False and option.efforts == ("high",)
-        assert option.evaluated is None
+        assert option.evaluated and "8 December 2026" in option.evaluated, "measured, so the picker shows it"
         assert "/" not in option.id and ":" not in option.id, "the id names a folder of the evaluation archive"
     assert all(not option.self_hosted for option in CATALOG if option.id.startswith("claude-"))
 

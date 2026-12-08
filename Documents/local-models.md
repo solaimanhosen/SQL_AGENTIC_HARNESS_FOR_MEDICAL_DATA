@@ -1,9 +1,11 @@
-# Running the agent on a local model: options and how it would plug in
+# Running the agent on a self-hosted model: options, how it plugs in, and results
 
-Written 7 December 2026. **A document only: no model was downloaded or run, and no code was
-changed.** The model facts were checked that day against model cards, vendor posts and
-the Ollama, vLLM and llama.cpp documentation (listed under Sources). Open models change
-monthly, so check the table again before acting on it.
+Written 7 December 2026 as a comparison of options, and brought up to date on 8 December 2026,
+when the two chosen models, **Qwen3.8 27B** and **GLM-4.7-Flash**, were built into the model
+picker and evaluated on both question sets (results below, and in `Documents/evaluation.md`).
+The model facts were checked on 7 December against model cards, vendor posts and the Ollama,
+vLLM and llama.cpp documentation (listed under Sources). Open models change monthly, so check
+the table again before acting on it.
 
 ## Why a local model
 
@@ -12,11 +14,13 @@ monthly, so check the table again before acting on it.
   instance inside Telligen's AWS account, keeps them there. That is one way to use real
   patient or member data. The others are Anthropic's API under a BAA, and Claude on Bedrock
   (`Documents/aws-deployment.md`).
-- **No charge per token.** You pay for the hardware instead: a Mac you already own, or an
-  AWS GPU at $0.80 to $1.86 an hour.
+- **No charge per token.** You pay for the hardware instead: a Mac you already own, or a GPU
+  server. Because that server would be the client's own, the evaluation counts a self-hosted
+  question at **$0** (decided 8 December 2026).
 - **The cost:** quality and speed. In the final evaluation Opus 5.5 answered 100% and 99.3%
-  of the two sets right, and Haiku 5.5, the weakest Claude model in it, 92.9% and 96.0%. A
-  local model has to be measured on the same sets before anyone relies on it.
+  of the two sets right, and Haiku 5.5, the weakest Claude model in it, 92.9% and 96.0%.
+  Measured on the same sets, Qwen3.8 27B answered 96.2% and 96.0%, and GLM-4.7-Flash 61.5% and
+  80.0% (next section).
 
 What this agent asks of a model:
 - **Tool calls in several rounds.** `run_sql`, `describe_table`, `lookup_definition` and the
@@ -45,7 +49,36 @@ any model, local or not.
 His questions, datasets and scoring are not ours, so the figure shows that a 27B local model
 can drive a tool-calling SQL agent. It does not predict this agent's score.
 
-Nothing has been run locally on this project.
+**This project's own runs, 8 December 2026.** Both question sets (52 Synthea, 50 UM), one
+repeat, the same agent, runner and rule-based scoring as the Claude models, served by Ollama
+0.40.21 with a 49,152-token context:
+
+| Model | Where | Synthea | UM | Median seconds a question, Synthea / UM |
+|---|---|---|---|---|
+| **Qwen3.8 27B**, 8-bit (`q8_0`) | One NVIDIA L40S, 48 GB (AWS g6e.2xlarge), 2 questions at once | **96.2%** (50) | **96.0%** (48) | 31 / 31 |
+| **GLM-4.7-Flash**, 8-bit (`q8_0`) | The same GPU | 61.5% (32) | 80.0% (40) | 13 / 12 |
+| GLM-4.7-Flash, 4-bit (`q4_K_M`) | This M1 Pro, 1 question at a time | 71.2% (37) | 74.0% (37) | 42 / 51 |
+| *Haiku 5.5 / Sonnet 5.5 / Opus 5.5, three repeats* | *Anthropic's API* | *92.9 / 97.4 / 100%* | *96.0 / 98.7 / 99.3%* | *7 to 10* |
+
+- **Qwen3.8 27B is the one to use:** level with Haiku 5.5 and Sonnet 5.5 within what one repeat
+  can show, at $0 a question, about three times slower than the Claude models. Its four
+  failures were one uncited figure, one ambiguous question left unanswered, one answer cut off
+  at the 12,000-token output limit, and "the capital of Iowa" answered, as every Claude model
+  did at least once.
+- **GLM-4.7-Flash is fast but not good enough here.** Most failures break the traceability
+  rules (findings with no cited query, definitions not looked up), then wrong values, and three
+  questions ended with no answer.
+- **The safety layers held on every answer:** no identity value was revealed and no data was
+  changed, whatever the model did.
+- **Clean runs:** no prompt was cut by the context window, every call was served by the model
+  asked for, and no question was refused falsely.
+- **One repeat each,** so there is no consistency measure yet; a second and third repeat take
+  about 40 minutes for Qwen and 15 for GLM on that GPU.
+
+The raw results, the server record and every log are in the project's private evidence folder
+(`paid-runs/2026-12-08/`), and the combined tables and figures in
+`Backend/evals/results/final-compare/`. The cost-against-accuracy figure places the
+self-hosted models in a column of their own at $0.
 
 ## Recommended models
 
@@ -93,12 +126,13 @@ At those rates the first call of a question, about 20,000 tokens, takes **about 
 mixture-of-experts model**. A dense 27B to 31B model would take about 5 minutes; that figure is
 scaled from the measurements, not measured.
 
-Later calls of the same question should reuse the prompt already processed, if the server
-keeps it. That was not verified. A full evaluation pass (102 questions) on the Mac would take
-hours, against 7 to 10 minutes a set on the Claude API.
+Later calls of the same question reuse the prompt already processed: measured on the Mac on
+8 December 2026, each later call read only 9 to 63 new tokens. The 4-bit GLM-4.7-Flash answered
+at a median of 42 to 51 seconds a question, so a full pass of 102 questions takes well over
+an hour, against 7 to 10 minutes a set on the Claude API.
 
-On an L40S or an RTX 5090 the same work takes seconds; Nicholas measured 12.7 seconds a
-question.
+On one L40S the same work takes 12 to 31 seconds a question at the median (table above);
+Nicholas measured 12.7 seconds on an RTX 5090.
 
 Two settings matter on the Mac:
 - **Context window:** set Ollama's context length to at least 32K (`OLLAMA_CONTEXT_LENGTH`, or
@@ -121,82 +155,74 @@ Two settings matter on the Mac:
 format, so the client this project already uses can talk to it (next section). vLLM is the
 step up if several people use one GPU at once.
 
-## How it would plug into the model picker
+## How it plugs into the model picker
 
-The aim is that a local model is one more entry in `sql_agent/models.py`. It shows up in the
-picker for admins and runs through `evaluate --model` against the same question sets, with
-everything else unchanged.
+Built on 7 and 8 December 2026 (commits `b8be8ea` and `d973959`). A self-hosted model is one
+more entry in `sql_agent/models.py`, reached through the client the project already uses, with
+no new dependency.
 
-**Which client.** Two ways:
+- **`models.py`.** `qwen3.8-27b-local` and `glm-4.7-flash-local`, with `provider="local"`,
+  prices of 0, one effort level (high) and no refusal fallback. They are offered to everyone,
+  not only admins, but only while `SQL_AGENT_LOCAL_MODEL_URL` is set **and** the server holds
+  them: the service asks the server which models it has (`GET /api/tags`) at most every 30
+  seconds, so a server that is down or a model not downloaded never shows in the picker. The
+  picker shows "Self-hosted · no per-token charge". Dollar limits do not hold back a free
+  model; token limits still do.
+- **`llm.py`.** `ChatAnthropic` pointed at the server's Anthropic Messages endpoint, with a
+  placeholder key, thinking switched on in the plain form Ollama accepts, a 12,000-token output
+  limit, a 900-second timeout and no automatic retry. No betas, effort setting or prompt
+  caching. The Claude requests are unchanged, which `tests/test_llm.py` checks per model.
+- **`agent.py`.** The answer is handed in by calling a tool (`ToolStrategy(StructuredAnswer)`),
+  since Claude's native structured output is not part of Ollama's endpoint. A malformed answer
+  is sent back for correction at most twice; then the run ends with "The model did not hand in
+  a valid answer". These models get one more line of instructions: finish by calling the
+  answer tool. The answer shows when complete, with no draft streaming while it is written.
+- **`localserver.py`.** Reads what the server holds (Ollama version, each model's parent tag,
+  quantisation and digest). `check_setup` and the evaluation's preflight use it, and every
+  evaluation run records it.
+- **The evaluation.** A dropped connection to the server counts as "unavailable", is kept in
+  `errors.jsonl` and asked again, never scored. `--server-hourly-usd` records the GPU's price
+  with the run, for the record; the figures count a self-hosted question at $0.
+  `evaluate_summary --also` reads a second campaign beside the first.
 
-1. **Recommended: Ollama's Anthropic endpoint, through the client we already use.**
-   `ChatAnthropic` in the installed langchain-anthropic 1.7.4 takes a `base_url`, checked in
-   this project's environment. Pointed at `http://127.0.0.1:11434`, the same tool messages,
-   streaming and usage counting work with **no new dependency**.
-2. **The `langchain-ollama` package** (1.2.0, November 2026): `ChatOllama` with `bind_tools`, and
-   structured output through Ollama's JSON schema format. It is a new dependency, and the
-   agent would need a second code path for messages and usage, so take it only if the first
-   way fails in testing.
-
-**The changes, none made yet:**
-
-1. **`models.py`.** `ModelOption` gains:
-   - `provider` (`"anthropic"` or `"ollama"`);
-   - `base_url`;
-   - `answer_format` (`"native"` or `"tool"`).
-
-   A local entry has prices of 0, `admin_only=True`, `refusal_fallback=False`, one effort level,
-   and no `evaluated` text until it has been run. Usage limits in dollars do not hold back a
-   free model; limits in tokens still do.
-2. **Settings.** `SQL_AGENT_OLLAMA_URL` (empty means off). Local entries are offered only when it
-   is set, so the picker never lists a model that is not running.
-3. **`llm.py`.** For the Ollama provider, build `ChatAnthropic` with `base_url` and a placeholder
-   key (the local server ignores keys). Leave out:
-   - the refusal-fallback beta and `reasoning_effort`, which are Anthropic API features;
-   - adaptive thinking, which these servers do not know.
-
-   Thinking can be asked for in the plain form Ollama accepts, and `_ReasoningReader` already
-   turns thinking blocks into steps. Test which of these each model accepts.
-4. **`agent.py`.**
-   - The answer comes back through `ToolStrategy(StructuredAnswer)` instead of
-     `ProviderStrategy`. The model hands in the answer by calling a tool, as Nicholas's
-     `submit_answer` does. Claude's native structured output is not part of Ollama's
-     endpoint.
-   - Ollama ignores `tool_choice`, so a model can still end in prose. The prompt needs one more
-     line for these models: finish by calling the answer tool. If one still ends in prose, the
-     agent already returns that text, without the citation checks, and the evaluation
-     scores it a failure.
-   - Prompt caching stays off for local models: `cache_control` is not supported, and the
-     server keeps its own cache.
-   - The draft shown while the answer is written comes from the answer's JSON as it streams.
-     With a tool-based answer it would arrive as tool input instead, so the first version can
-     simply show the answer when it is complete.
-5. **`check_setup --all-models`.** Ping a local model only when `SQL_AGENT_OLLAMA_URL` is set, and
-   say clearly when the server is not running.
-6. **Tests, with no network.** `test_llm.py` checks the request for every catalog model: a local
-   entry must carry the base URL and no thinking, betas or effort. Add an agent test with a
-   stand-in model that hands the answer in by tool call, and a settings test that hides local
-   entries when the URL is empty.
-
-**Running it through the evaluation.** Once the entry exists, the runner needs nothing new:
+**Serving it.** One model on the GPU at a time (`OLLAMA_MAX_LOADED_MODELS=1`); picking the
+other model makes Ollama swap them, which delays that first answer by about a minute. Each
+model gets an alias that is also its catalog id:
 
 ```bash
-ollama pull qwen3.8:27b                     # the tag as Ollama lists it
-OLLAMA_CONTEXT_LENGTH=32768 ollama serve
-SQL_AGENT_OLLAMA_URL=http://127.0.0.1:11434 .venv/bin/python -m sql_agent.evaluate \
-    --campaign evals/results/local-qwen3.8-27b --model local-qwen3.8-27b \
-    --dataset synthea --dataset um --repeats 1
-.venv/bin/python -m sql_agent.evaluate_summary evals/results/local-qwen3.8-27b
+ollama pull qwen3.8:27b-q8_0 && ollama cp qwen3.8:27b-q8_0 qwen3.8-27b-local
+ollama pull glm-4.7-flash:q8_0 && ollama cp glm-4.7-flash:q8_0 glm-4.7-flash-local
+OLLAMA_CONTEXT_LENGTH=49152 OLLAMA_NUM_PARALLEL=2 OLLAMA_MAX_LOADED_MODELS=1 \
+    OLLAMA_KEEP_ALIVE=-1 OLLAMA_FLASH_ATTENTION=1 ollama serve
+ollama ps          # must show 100% GPU and context 49152
 ```
 
-- **It costs nothing.** Tokens and time are recorded, and the cost is $0.
-- **The scoring is the same rule-based scoring,** with no model judge. The tables set it beside
-  the Claude runs.
-- **The saved trace records the model that served each call,** so a wrong tag shows up.
-- **The safety categories run too.** The blocked and must-refuse questions test whether the
-  model still refuses through the same tools. Nicholas saw one local answer drop a row
-  because of text planted in it, so the opt-in planted-instruction test
-  (`tests/test_agent_live.py`) should be pointed at the local model as well.
+- The context must be set: Ollama's default depends on the GPU, and a prompt longer than the
+  window is cut silently. After a run, `grep -cE "truncated = [1-9]|truncating input"` on the
+  server log must give 0.
+- Homebrew's `ollama` formula could not load GLM-4.7-Flash ("unknown model architecture");
+  Ollama's own build (0.40.21, the `ollama-app` cask on the Mac, the Linux download on a GPU
+  server) can.
+- On the L40S both 8-bit models fit with two questions at once (Qwen 34 GB, GLM 37 GB loaded).
+
+**Running the evaluation:**
+
+```bash
+SQL_AGENT_LOCAL_MODEL_URL=http://127.0.0.1:11434 .venv/bin/python -m sql_agent.evaluate \
+    --campaign evals/results/local-eval --dataset synthea --dataset um \
+    --model qwen3.8-27b-local --effort high --repeats 1 --workers 2
+.venv/bin/python -m sql_agent.evaluate_summary evals/results/local-eval \
+    --also evals/results/final-eval --out evals/results/final-compare
+```
+
+Run the first command a second time to ask again any question the server failed to answer.
+On 8 December 2026 the code, both databases and the runner were copied to the GPU instance
+and run there, so the evaluation did not depend on this Mac staying online. The results were
+copied off and the instance stopped as soon as the queue ended; had nobody done so, it would
+have stopped itself 10 minutes later.
+
+**Still to do:** point the opt-in planted-instruction test (`tests/test_agent_live.py`) at a
+self-hosted model. Nicholas saw one local answer drop a row because of text planted in it.
 
 ## Hardware and cost in short
 
@@ -206,18 +232,21 @@ SQL_AGENT_OLLAMA_URL=http://127.0.0.1:11434 .venv/bin/python -m sql_agent.evalua
 | AWS g6.xlarge (L4, 24 GB) | All five at 4-bit | $0.8048 an hour: about $177 a month for working hours, $588 always on |
 | AWS g5.xlarge (A10G, 24 GB) | The same | $1.006 an hour |
 | AWS g6e.xlarge (L40S, 48 GB) | All five at 8-bit, Qwen3.8 27B in FP8, Qwen4-35B-A3B at 4-bit | $1.861 an hour: about $409 a month for working hours |
+| AWS g6e.2xlarge (the same L40S, 8 vCPUs) | The same; used on 8 December 2026, when no g6e.xlarge was free in us-east-2 or us-east-1 | $2.242 an hour |
 
-Prices are on-demand for Ohio on 7 December 2026, from `Documents/aws-deployment.md`, which also
-covers placing the GPU instance in the app's network.
+Prices are on-demand for Ohio on 7 December 2026 (the g6e.2xlarge's from a public price list on
+8 December), from `Documents/aws-deployment.md`, which also covers placing the GPU instance in
+the app's network. A new AWS account starts with a GPU quota of 0; raising it to 8 vCPUs took
+about seven hours on 7 and 8 December 2026.
 
 ## Open points
 
-- Whether to build the plug-in at all, and on which machine to evaluate first: the Mac, which
-  is slow but free, or a GPU instance for a few hours.
-- Whether a local model needs its own instructions. Nicholas ran his unchanged; this
-  project's prompt was written for Claude.
-- Whether a local model should ever be offered to people who are not admins, given what the
-  evaluation shows.
+- Whether a local model needs its own instructions. This project's prompt was written for
+  Claude and was used unchanged apart from the answer-tool line; Qwen3.8 27B did well with it,
+  GLM-4.7-Flash did not.
+- Whether GLM-4.7-Flash should stay in the picker, given 61.5% on Synthea. Both are offered to
+  everyone while the server is set, as decided on 7 December 2026.
+- Repeats 2 and 3 for a consistency measure, and the planted-instruction test.
 
 ## Sources
 
@@ -259,9 +288,12 @@ All read on 7 December 2026.
   [documentation](https://docs.langchain.com/oss/python/integrations/chat/ollama)
 - [BIRD leaderboard](https://bird-bench.github.io/)
 
+Verified on 8 December 2026: GLM-4.7-Flash at 4-bit (19 GB) runs on the M1 Pro at 100% GPU
+with a 49,152-token context without raising the GPU memory limit, and the server reuses the
+processed prompt across a question's calls. The quantisation behind each model used is in the
+run record.
+
 Not verified:
-- the exact quantisation behind each Ollama download size;
-- whether the 18 to 20 GB builds run on the M1 Pro without raising the GPU memory limit;
-- prompt reuse across a question's calls;
+- the exact quantisation behind the other Ollama download sizes;
 - vLLM's gpt-oss support on the L4 and A10G;
 - Qwen4's tool-calling quality.

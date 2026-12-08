@@ -353,15 +353,17 @@ spending, and no question asked twice when it is run again:
     --model claude-opus-5-5 --repeats 3 --workers 4 --budget-usd 100   # costs money
 .venv/bin/python -m sql_agent.evaluate_summary evals/results/final-eval     # every table, free
 .venv/bin/python -m sql_agent.evaluate --campaign evals/results/final-eval --rescore   # score the saved traces again, free
-# A self-hosted model (Documents/local-models.md): its server's hourly price gives a cost per question,
-# and a new campaign is read beside the archived one without writing into it.
+# A self-hosted model (Documents/local-models.md). The server's hourly price is recorded with the
+# run, but figures count a self-hosted question at $0: the server would be the client's own.
+# A new campaign is read beside the archived one without writing into it.
 SQL_AGENT_LOCAL_MODEL_URL=http://127.0.0.1:11435 .venv/bin/python -m sql_agent.evaluate \
     --campaign evals/results/local-eval --dataset synthea --dataset um \
-    --model qwen3.8-27b-local --effort high --server-hourly-usd 1.861 --workers 2
+    --model qwen3.8-27b-local --effort high --server-hourly-usd 2.242 --workers 2
 .venv/bin/python -m sql_agent.evaluate_summary evals/results/local-eval \
     --also evals/results/final-eval --out evals/results/final-compare
 # From the repository root, with the documents environment (requirements-eval.txt):
 .venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/final-eval
+.venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/final-compare   # with self-hosted
 ```
 
 The method, the measures and the layout of a campaign folder are in
