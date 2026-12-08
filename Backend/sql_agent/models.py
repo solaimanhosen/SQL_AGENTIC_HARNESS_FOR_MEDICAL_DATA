@@ -73,11 +73,11 @@ CATALOG: tuple[ModelOption, ...] = (
     ModelOption(
         id="claude-opus-5",
         label="Opus 5",
-        description="The default. Careful and thorough; the model the evaluation was run on.",
+        description="The default. Careful and thorough.",
         input_price=5.0,
         output_price=25.0,
         cache_read_price=0.50,
-        evaluated="23 of 23 at high effort, 20 October 2026",
+        evaluated="on the earlier question sets only, 23 of 23 Synthea and 14 of 14 UM at high effort (v4.2.0); not run on the current sets",
     ),
     ModelOption(
         id="claude-opus-5-5",
@@ -86,6 +86,7 @@ CATALOG: tuple[ModelOption, ...] = (
         input_price=4.0,
         output_price=20.0,
         cache_read_price=0.20,
+        evaluated="100% Synthea, 99.3% UM over three repeats at high effort, 7 December 2026",
     ),
     ModelOption(
         id="claude-sonnet-5-5",
@@ -94,6 +95,7 @@ CATALOG: tuple[ModelOption, ...] = (
         input_price=2.0,
         output_price=10.0,
         cache_read_price=0.10,
+        evaluated="97.4% Synthea, 98.7% UM over three repeats at high effort, 7 December 2026",
     ),
     ModelOption(
         id="claude-sonnet-5",
@@ -110,6 +112,7 @@ CATALOG: tuple[ModelOption, ...] = (
         input_price=0.10,
         output_price=0.50,
         cache_read_price=0.01,
+        evaluated="92.9% Synthea, 96.0% UM over three repeats at high effort, 7 December 2026",
     ),
     ModelOption(
         id="claude-fable-5-1",

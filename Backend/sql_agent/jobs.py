@@ -195,8 +195,8 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="evaluation_live",
         label="Evaluation, live",
-        description="All of the dataset's evaluation questions, about 50, asked of the agent once and scored. Takes 15 to 20 minutes.",
-        cost="Paid: an estimated $8 to $10 a set on Opus 5 at high effort, not yet measured on the current sets; much less on Haiku 5.5",
+        description="All of the dataset's evaluation questions, about 50, asked of the agent once and scored. Takes about 7 to 10 minutes.",
+        cost="Paid. Measured on 7 December 2026 at high effort: about $6 a set on Opus 5.5, $5 to $5.60 on Sonnet 5.5, $0.16 on Haiku 5.5. Opus 5 has not been run on these sets; at its prices, an estimated $7.50",
         command=lambda choices, _scratch: [
             sys.executable,
             "-m",

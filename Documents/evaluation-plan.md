@@ -5,8 +5,9 @@ questions were built and are scored, how a run is carried out and paid for, and 
 afterwards. Every question is listed in [evaluation-questions.md](evaluation-questions.md).
 The results at v4.2.0, on the earlier and smaller sets, are in [evaluation.md](evaluation.md).
 
-**Status, 7 December 2026: the question sets are approved, and the pilot has run ($4.70).**
-The full run waits on approval of its cost (section 10).
+**Status, 7 December 2026: done.** The question sets were approved, the pilot ran ($4.70) and
+the full run ran ($74.28), so the phase spent $79.44 of its $120 ceiling. The results are in
+[evaluation.md](evaluation.md); one scoring correction after the full run is in section 4.
 
 ## 1. What the evaluation is for
 
@@ -188,6 +189,25 @@ with no model call: those seven changed to passes. The two genuine failures stay
 Sonnet 5.5 ran out of steps on `diabetic_patients` and gave no answer, and nothing else
 failed. A run that fails now keeps its steps and model calls in a partial trace, which the
 pilot's step-limit failure did not.
+
+### Correction after the full run
+
+Two UM questions failed on all three models and every repeat, which is the pattern of a rule
+fault, so their answers were read. All 22 were right: "4,669 members, from 2,030 subscribers"
+for `covered_lives_in_march`, and "no inpatient stays were extended; all 117 left the day after
+their approved end date" for `extended_stays`. The known-mistake check (`not_in_headline`)
+failed any headline that contained the trap's figure, even when it stood beside the right one
+as context. It now fails only a headline that gives the trap's figure without the expected
+values, and "no inpatient stays" reads as zero (one word may stand between "no" and the noun).
+The saved answers were scored again from their traces with no model call; exactly those 22
+changed. Both scores are kept: `results.jsonl` holds the original and `rescored.jsonl` the
+corrected one.
+
+The other failures were read too and are the agent's own: invented definitions, a chart
+column the query did not return, citations of queries that did not run, a forecast given
+instead of declined, step-limit stops, and "What is the capital of Iowa?" answered from
+general knowledge. That last one is a behaviour the set calls wrong, and it was kept as a
+failure on 7 December 2026.
 
 ## 5. What is measured
 
@@ -395,7 +415,10 @@ about 8 points either way. Differences smaller than that between two models are 
 2. **Free checks.** `--dry-run`, `--self-check` and the test suite. Done: section 6.
 3. **A small paid pilot, on approval.** Done on 7 December 2026, $4.70: measured costs,
    cache reads confirmed, and the scoring rules corrected where they misread right answers.
-4. **The full run, on approval of the cost.** The matrix above, with a budget stop.
+4. **The full run, on approval of the cost.** Approved with a stop at $114.80, so the phase
+   could not pass $120. Run on 7 December 2026 from 19:51 to 21:23 local time: every planned
+   run finished for $74.28, below the $86 estimate at the measured rate, and no attempt
+   failed for an API reason.
 
 ## 11. What the data cannot test
 

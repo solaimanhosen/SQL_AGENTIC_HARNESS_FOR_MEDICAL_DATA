@@ -15,7 +15,7 @@ from sql_agent.charts import resolve_charts
 from sql_agent.config import load_settings
 from sql_agent.conversations import ConversationStore
 from sql_agent.limits import SpendingLimits
-from sql_agent.models import call_cost
+from sql_agent.models import call_cost, find_model
 from sql_agent.usage import UsageLimit, UsageStore
 from sql_agent.db import ReadOnlyDatabase
 from sql_agent.semantic import load_semantic_layer
@@ -772,7 +772,9 @@ def test_the_models_on_offer_are_listed_with_the_default(settings, db):
     assert "claude-fable-5-1" not in ids, "admins only, and nobody is an admin before accounts"
     haiku = next(model for model in body["models"] if model["id"] == "claude-haiku-5-5")
     assert haiku["efforts"] == ["low", "medium", "high", "xhigh", "max"]
-    assert haiku["input_price"] == 0.10 and haiku["evaluated"] is None
+    assert haiku["input_price"] == 0.10 and haiku["evaluated"] == find_model("claude-haiku-5-5").evaluated
+    sonnet_5 = next(model for model in body["models"] if model["id"] == "claude-sonnet-5")
+    assert sonnet_5["evaluated"] is None, "not run, so the picker says Not yet evaluated"
 
 
 def test_a_question_runs_on_the_model_and_effort_chosen_and_records_them(settings, db):
