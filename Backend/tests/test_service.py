@@ -781,16 +781,49 @@ def test_the_models_on_offer_are_listed_with_the_default(settings, db):
     assert refused.status_code == 422 and refused.json()["error"] == "model_choice"
 
 
-def test_self_hosted_models_are_offered_to_everyone_while_their_server_is_set(settings, db):
+def _local_client(settings, db, held):
     import dataclasses
 
-    client, agent = _client(dataclasses.replace(settings, local_model_url="http://127.0.0.1:11435"), db)
+    agent = StubAgent(dataclasses.replace(settings, local_model_url="http://127.0.0.1:11435"), db)
+    app = create_app(agent, google=None, mailer=None, local_models=lambda: frozenset(held))
+    client = TestClient(app, headers=CSRF)
+    _sign_in(client)
+    return client, agent
+
+
+def test_self_hosted_models_are_offered_to_everyone_while_their_server_holds_them(settings, db):
+    client, agent = _local_client(settings, db, {"qwen3.8-27b-local", "glm-4.7-flash-local", "qwen3.8:27b-q8_0"})
     body = client.get("/api/models").json()
     local = {model["id"]: model for model in body["models"] if model["self_hosted"]}
     assert set(local) == {"qwen3.8-27b-local", "glm-4.7-flash-local"}
     assert local["qwen3.8-27b-local"]["input_price"] == 0 and local["qwen3.8-27b-local"]["efforts"] == ["high"]
     answer = client.post("/api/ask", json={"question": "How many?", "model": "glm-4.7-flash-local", "effort": "high"})
     assert answer.status_code == 200 and agent.choices[-1] == ("glm-4.7-flash-local", "high")
+
+
+def test_only_the_self_hosted_models_the_server_holds_are_offered(settings, db):
+    client, agent = _local_client(settings, db, {"glm-4.7-flash-local"})
+    ids = [model["id"] for model in client.get("/api/models").json()["models"]]
+    assert "glm-4.7-flash-local" in ids and "qwen3.8-27b-local" not in ids
+    assert "claude-opus-5" in ids, "the Claude models never depend on the model server"
+    refused = client.post("/api/ask", json={"question": "How many?", "model": "qwen3.8-27b-local", "effort": "high"})
+    assert refused.status_code == 422 and "not on our model server now" in refused.json()["message"]
+    saved = client.patch("/api/account", json={"default_model": "qwen3.8-27b-local", "default_effort": "high"})
+    assert saved.status_code == 422
+
+
+def test_a_default_model_the_server_no_longer_holds_falls_back_to_the_service_default(settings, db):
+    held = {"glm-4.7-flash-local"}
+    import dataclasses
+
+    agent = StubAgent(dataclasses.replace(settings, local_model_url="http://127.0.0.1:11435"), db)
+    client = TestClient(create_app(agent, google=None, mailer=None, local_models=lambda: frozenset(held)), headers=CSRF)
+    _sign_in(client)
+    assert client.patch("/api/account", json={"default_model": "glm-4.7-flash-local", "default_effort": "high"}).status_code == 200
+    assert client.get("/api/models").json()["default_model"] == "glm-4.7-flash-local"
+    held.clear()  # the model was removed, or the server went down
+    body = client.get("/api/models").json()
+    assert body["default_model"] == "claude-opus-5" and not any(model["self_hosted"] for model in body["models"])
 
 
 def test_a_question_runs_on_the_model_and_effort_chosen_and_records_them(settings, db):

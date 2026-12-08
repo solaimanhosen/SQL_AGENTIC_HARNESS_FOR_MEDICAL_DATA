@@ -89,3 +89,13 @@ def test_cost_is_estimated_at_the_base_price():
     assert estimate_cost("claude-opus-5", 1_000_000, 100_000) == pytest.approx(5.0 + 2.5)
     assert estimate_cost("claude-haiku-5-5", 30_000, 1_000) == pytest.approx(0.0035)
     assert estimate_cost("claude-2", 1, 1) is None
+
+
+def test_a_self_hosted_model_the_server_does_not_hold_is_neither_offered_nor_accepted():
+    from sql_agent.models import ModelChoiceError, available_models, resolve_choice
+
+    ids = [option.id for option in available_models(admin=False, local_enabled=True, local_held={"glm-4.7-flash-local"})]
+    assert "glm-4.7-flash-local" in ids and "qwen3.8-27b-local" not in ids and "claude-opus-5" in ids
+    assert {"glm-4.7-flash-local", "qwen3.8-27b-local"} <= {option.id for option in available_models(admin=False, local_enabled=True)}
+    with pytest.raises(ModelChoiceError, match="not on our model server now"):
+        resolve_choice("qwen3.8-27b-local", "high", default_model="claude-opus-5", default_effort="high", admin=False, local_enabled=True, local_held=frozenset())

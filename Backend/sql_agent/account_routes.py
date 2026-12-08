@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -174,6 +175,11 @@ def user_out(user: User) -> UserOut:
     )
 
 
+def _self_hosted(model_id: str) -> bool:
+    option = find_model(model_id)
+    return option is not None and option.self_hosted
+
+
 def account_router(
     *,
     accounts: AccountStore,
@@ -187,6 +193,7 @@ def account_router(
     conversations: ConversationStore,
     mailer: Mailer | None,
     email_throttle: SignInThrottle,
+    local_held: Callable[[], frozenset[str]] = frozenset,
 ) -> APIRouter:
     router = APIRouter()
     secure = settings.secure_cookies
@@ -312,6 +319,7 @@ def account_router(
                 default_effort=settings.effort,
                 admin=user.is_admin,
                 local_enabled=settings.local_models_enabled,
+                local_held=local_held() if _self_hosted(model) and settings.local_models_enabled else None,
             )
             model = option.id
         elif effort is not None and "default_model" not in changes:

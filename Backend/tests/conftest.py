@@ -14,12 +14,13 @@ REAL_SERVICE_SETTINGS = (
     "SQL_AGENT_SMTP_USERNAME",
     "SQL_AGENT_SMTP_PASSWORD",
     "SQL_AGENT_MAIL_FROM",
+    "SQL_AGENT_LOCAL_MODEL_URL",  # a self-hosted model server
 )
 
 
 @pytest.fixture(autouse=True)
 def no_real_google_or_mail(monkeypatch):
-    """No test signs in to Google or sends an email, whatever Backend/.env holds."""
+    """No test signs in to Google, sends an email or asks a model server, whatever Backend/.env holds."""
     for name in REAL_SERVICE_SETTINGS:
         monkeypatch.setenv(name, "")
 

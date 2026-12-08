@@ -985,7 +985,6 @@ def test_a_missing_self_hosted_server_stops_the_campaign_before_any_question(tmp
 def test_a_self_hosted_model_is_refused_while_its_server_is_not_set(tmp_path, monkeypatch, capsys):
     from sql_agent import evaluate as evaluate_module
 
-    monkeypatch.delenv("SQL_AGENT_LOCAL_MODEL_URL", raising=False)
     code = evaluate_module.main(["--campaign", str(tmp_path / "x"), "--dataset", "um", "--model", "qwen3.8-27b-local"])
     assert code == 1 and "not switched on" in capsys.readouterr().err
     assert not (tmp_path / "x" / "runs").exists()

@@ -427,7 +427,7 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `SQL_AGENT_AS_OF_DATE` | `latest` | Anchor for Synthea's "last N months": `latest`, `today` or `YYYY-MM-DD`. UM's is always its latest date, 2024-03-31. |
 | `SQL_AGENT_REFUSAL_FALLBACK` | `true` | Retry a declined request on a fallback model in the same call. |
 | `SQL_AGENT_PROMPT_CACHING` | `false` | Mark the instructions, tools and earlier messages for the API's five-minute prompt cache. Off until the evaluation has measured what it saves. |
-| `SQL_AGENT_LOCAL_MODEL_URL` | empty | A self-hosted model server (Ollama) speaking Anthropic's Messages format, such as `http://127.0.0.1:11435`. While set, the self-hosted models in `models.py` are offered in the picker. Empty: none are. See `Documents/local-models.md`. |
+| `SQL_AGENT_LOCAL_MODEL_URL` | empty | A self-hosted model server (Ollama) speaking Anthropic's Messages format, such as `http://127.0.0.1:11435`. While set, the self-hosted models in `models.py` that the server holds are offered in the picker (the service asks the server at most every 30 seconds, so a server that is down offers none). Empty: none are. See `Documents/local-models.md`. |
 | `SQL_AGENT_CORS_ORIGINS` | `http://localhost:4200` | Comma-separated browser origins allowed to call the service. |
 | `SQL_AGENT_SECURE_COOKIES` | `true` | Send the session cookie over HTTPS only. `false` is for plain HTTP on this machine. |
 | `SQL_AGENT_REGISTRATION` | `open` | Whether anyone may sign up, until an admin changes it. |

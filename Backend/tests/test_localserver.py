@@ -71,3 +71,37 @@ def test_an_unreachable_or_broken_server_is_one_clear_error():
 def test_no_server_set_is_refused_before_any_request():
     with pytest.raises(localserver.LocalServerError, match="SQL_AGENT_LOCAL_MODEL_URL is not set"):
         localserver.check("", "glm-4.7-flash-local")
+
+
+def _tags(models, status=200):
+    return httpx.MockTransport(lambda request: httpx.Response(status, json={"models": models}))
+
+
+def test_the_models_held_are_read_with_and_without_their_latest_tag():
+    held = localserver.held_models(URL, transport=_tags([{"name": "glm-4.7-flash-local:latest", "model": "glm-4.7-flash-local:latest"}, {"name": "glm-4.7-flash:q4_K_M"}]))
+    assert {"glm-4.7-flash-local", "glm-4.7-flash-local:latest", "glm-4.7-flash:q4_K_M"} == held
+
+
+def test_a_server_that_is_down_or_unset_holds_nothing():
+    def refuse(request):
+        raise httpx.ConnectError("connection refused")
+
+    assert localserver.held_models(URL, transport=httpx.MockTransport(refuse)) == frozenset()
+    assert localserver.held_models(URL, transport=_tags([], status=500)) == frozenset()
+    assert localserver.held_models("") == frozenset()
+
+
+def test_the_list_is_asked_again_only_after_half_a_minute():
+    now, asked = [0.0], []
+
+    def fetch(url):
+        asked.append(now[0])
+        return frozenset({f"model-{len(asked)}"})
+
+    held = localserver.HeldModels(URL, fetch=fetch, clock=lambda: now[0])
+    assert held.get() == {"model-1"}
+    now[0] = 29.0
+    assert held.get() == {"model-1"} and asked == [0.0]
+    now[0] = 30.0
+    assert held.get() == {"model-2"} and asked == [0.0, 30.0]
+    assert localserver.HeldModels("", fetch=fetch).get() == frozenset() and len(asked) == 2

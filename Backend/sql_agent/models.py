@@ -18,6 +18,7 @@ which every prompt here is.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Literal
 
@@ -170,17 +171,22 @@ def find_model(model_id: str) -> ModelOption | None:
     return _BY_ID.get(model_id)
 
 
-def available_models(*, admin: bool, local_enabled: bool = False) -> tuple[ModelOption, ...]:
+def available_models(
+    *, admin: bool, local_enabled: bool = False, local_held: Collection[str] | None = None
+) -> tuple[ModelOption, ...]:
     """The models this person may pick, in the order the picker shows them.
 
     Self-hosted models appear only while a server for them is configured, so the picker
-    never offers a model that is not running.
+    never offers a model that is not running. With `local_held`, the names the server says
+    it holds, only those of them appear: a server that holds one model offers one.
     """
-    return tuple(
-        option
-        for option in CATALOG
-        if (admin or not option.admin_only) and (local_enabled or not option.self_hosted)
-    )
+    return tuple(option for option in CATALOG if (admin or not option.admin_only) and _local_ok(option, local_enabled, local_held))
+
+
+def _local_ok(option: ModelOption, local_enabled: bool, local_held: Collection[str] | None) -> bool:
+    if not option.self_hosted:
+        return True
+    return local_enabled and (local_held is None or option.id in local_held)
 
 
 def resolve_choice(
@@ -191,6 +197,7 @@ def resolve_choice(
     default_effort: str,
     admin: bool,
     local_enabled: bool = False,
+    local_held: Collection[str] | None = None,
 ) -> tuple[ModelOption, str]:
     """The model and effort a question will run with, or ModelChoiceError.
 
@@ -205,6 +212,8 @@ def resolve_choice(
         raise ModelChoiceError(f"{option.label} is offered to admins only.")
     if option.self_hosted and not local_enabled:
         raise ModelChoiceError(f"{option.label} runs on our own server, which is not switched on now.")
+    if option.self_hosted and local_held is not None and option.id not in local_held:
+        raise ModelChoiceError(f"{option.label} is not on our model server now. Pick another model.")
     if effort is None:
         effort = default_effort if option.id == default_model else option.default_effort
     if effort not in option.efforts:

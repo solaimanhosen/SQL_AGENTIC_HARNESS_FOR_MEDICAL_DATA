@@ -78,6 +78,7 @@ from .conversations import (
     ConversationSummary,
     UnknownConversation,
 )
+from . import localserver
 from .limits import LimitExceeded, Reservation, SpendingLimits
 from .mailer import Mailer, load_mailer
 from .models import ModelChoiceError, available_models, call_cost, find_model, resolve_choice
@@ -329,6 +330,7 @@ def create_app(
     mailer: Mailer | None | object = FROM_ENVIRONMENT,
     email_throttle: SignInThrottle | None = None,
     jobs: JobRunner | None = None,
+    local_models: Callable[[], frozenset[str]] | None = None,
 ) -> FastAPI:
     """Build the service around an agent per dataset, each safe to share between requests.
 
@@ -338,6 +340,9 @@ def create_app(
     its own tools and graph, and the database opens a fresh read-only connection per query, so
     concurrent questions do not share state. Every endpoint except health and signing in needs
     an account's session (see auth.py).
+
+    `local_models` says which self-hosted models the model server holds now; by default it
+    asks the server at SQL_AGENT_LOCAL_MODEL_URL, at most every 30 seconds.
     """
     given = dict(agents or {})
     if agent is not None:
@@ -346,6 +351,7 @@ def create_app(
     if conversations is None:
         conversations = ConversationStore(database=AppDatabase(settings.conversations_path))
     pool = Agents(settings, given)
+    held = local_models or localserver.HeldModels(settings.local_model_url).get
     active = ActiveDataset(conversations.database, default=settings.dataset)
     pool.get(active.get())
     accounts = AccountStore(conversations.database) if accounts is None else accounts
@@ -612,7 +618,7 @@ def create_app(
     @protected.get("/api/models")
     def models(user: User = signed_in) -> ModelsOut:
         """The models you may pick, in the order to offer them, and where a new chat starts."""
-        default_model, default_effort = _defaults(settings, user)
+        default_model, default_effort = _defaults(settings, user, held)
         return ModelsOut(
             default_model=default_model,
             default_effort=default_effort,
@@ -628,7 +634,11 @@ def create_app(
                     evaluated=option.evaluated,
                     self_hosted=option.self_hosted,
                 )
-                for option in available_models(admin=user.is_admin, local_enabled=settings.local_models_enabled)
+                for option in available_models(
+                    admin=user.is_admin,
+                    local_enabled=settings.local_models_enabled,
+                    local_held=held() if settings.local_models_enabled else None,
+                )
             ],
         )
 
@@ -644,7 +654,7 @@ def create_app(
 
     @protected.post("/api/ask")
     async def ask(request: AskRequest, user: User = signed_in) -> AnswerOut:
-        choice = _choose(settings, request, user)
+        choice = _choose(settings, request, user, held)
         dataset, agent = in_use()
         claim = _claim(conversations, limits, usage_store, settings, request.conversation_id, user, dataset.id, choice)
         running[claim.conversation_id] = claim
@@ -663,7 +673,7 @@ def create_app(
         # or busy conversation is an ordinary error response, and a reader that never
         # arrives cannot leave the conversation claimed. The model choice is checked first.
         # The run keeps the agent of the dataset it claimed the conversation on.
-        choice = _choose(settings, request, user)
+        choice = _choose(settings, request, user, held)
         dataset, agent = in_use()
         claim = _claim(conversations, limits, usage_store, settings, request.conversation_id, user, dataset.id, choice)
         running[claim.conversation_id] = claim
@@ -687,6 +697,7 @@ def create_app(
             usage=usage_store,
             conversations=conversations,
             mailer=mailer,
+            local_held=held,
             email_throttle=email_throttle
             or SignInThrottle(
                 per_address=10,
@@ -769,7 +780,15 @@ class _Choice:
     effort: str
 
 
-def _defaults(settings: Settings, user: User) -> tuple[str, str]:
+def _held_if_local(settings: Settings, model_id: str | None, held: Callable[[], frozenset[str]]) -> frozenset[str] | None:
+    """What the model server holds, asked only when the model named is a self-hosted one."""
+    option = find_model(model_id) if model_id else None
+    if option is None or not option.self_hosted or not settings.local_models_enabled:
+        return None
+    return held()
+
+
+def _defaults(settings: Settings, user: User, held: Callable[[], frozenset[str]]) -> tuple[str, str]:
     """Where a new chat starts: the person's own default if it is still offered to them."""
     if user.default_model:
         try:
@@ -780,16 +799,18 @@ def _defaults(settings: Settings, user: User) -> tuple[str, str]:
                 default_effort=settings.effort,
                 admin=user.is_admin,
                 local_enabled=settings.local_models_enabled,
+                local_held=_held_if_local(settings, user.default_model, held),
             )
             return option.id, effort
         except ModelChoiceError:
-            pass  # a model since withdrawn, or one only admins may pick
+            pass  # a model since withdrawn, one only admins may pick, or one the server lacks
     return settings.model, settings.effort
 
 
-def _choose(settings: Settings, request: AskRequest, user: User) -> _Choice:
-    """Check the model and effort asked for. Admin-only models are refused to everyone else."""
-    default_model, default_effort = _defaults(settings, user)
+def _choose(settings: Settings, request: AskRequest, user: User, held: Callable[[], frozenset[str]]) -> _Choice:
+    """Check the model and effort asked for. Admin-only models are refused to everyone else,
+    and a self-hosted model the server does not hold now is refused to everyone."""
+    default_model, default_effort = _defaults(settings, user, held)
     option, effort = resolve_choice(
         request.model,
         request.effort,
@@ -797,6 +818,7 @@ def _choose(settings: Settings, request: AskRequest, user: User) -> _Choice:
         default_effort=default_effort,
         admin=user.is_admin,
         local_enabled=settings.local_models_enabled,
+        local_held=_held_if_local(settings, request.model or default_model, held),
     )
     return _Choice(option.id, effort)
 
