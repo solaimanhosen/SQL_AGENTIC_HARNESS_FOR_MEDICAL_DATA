@@ -88,6 +88,8 @@ def test_every_model_on_offer_has_a_cache_read_price_below_its_input_price():
     from sql_agent.models import CATALOG
 
     for option in CATALOG:
+        if option.self_hosted:
+            continue  # no per-token price at all
         assert option.cache_read_price is not None, option.id
         assert 0 < option.cache_read_price <= option.input_price / 10, option.id
     # 0.05 times the input price on Opus 5.5 and Sonnet 5.5, 0.1 times on Haiku 5.5.
@@ -103,7 +105,12 @@ def test_caching_never_makes_the_cached_part_larger_than_the_input():
 
 
 def test_every_model_on_offer_has_a_price():
-    assert all(option.input_price > 0 and option.output_price > 0 for option in CATALOG)
+    assert all(option.input_price > 0 and option.output_price > 0 for option in CATALOG if not option.self_hosted)
+
+
+def test_a_self_hosted_model_costs_nothing_per_token_but_its_tokens_still_count():
+    assert call_cost("qwen3.8-27b-local", 20_000, 3_000) == 0.0
+    assert call_cost("glm-4.7-flash-local", 20_000, 3_000, cache_read_tokens=5_000) == 0.0
 
 
 # Limits and periods.

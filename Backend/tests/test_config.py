@@ -152,3 +152,21 @@ def test_the_dataset_defaults_to_synthea_and_must_be_known():
     assert load_settings({"SQL_AGENT_DATASET": " Synthea "}).dataset == "synthea"
     with pytest.raises(ConfigError, match="SQL_AGENT_DATASET"):
         load_settings({"SQL_AGENT_DATASET": "elsewhere"})
+
+
+def test_the_self_hosted_server_is_off_unless_set_and_must_be_an_address():
+    assert load_settings({}).local_model_url == ""
+    assert not load_settings({}).local_models_enabled
+    on = load_settings({"SQL_AGENT_LOCAL_MODEL_URL": " http://127.0.0.1:11435/ "})
+    assert on.local_model_url == "http://127.0.0.1:11435" and on.local_models_enabled
+    with pytest.raises(ConfigError, match="SQL_AGENT_LOCAL_MODEL_URL"):
+        load_settings({"SQL_AGENT_LOCAL_MODEL_URL": "127.0.0.1:11435"})
+
+
+def test_a_self_hosted_default_model_needs_its_server():
+    with pytest.raises(ConfigError, match="self-hosted"):
+        load_settings({"SQL_AGENT_MODEL": "qwen3.8-27b-local"})
+    settings = load_settings(
+        {"SQL_AGENT_MODEL": "qwen3.8-27b-local", "SQL_AGENT_LOCAL_MODEL_URL": "http://127.0.0.1:11435"}
+    )
+    assert settings.model == "qwen3.8-27b-local" and settings.effort == "high"

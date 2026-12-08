@@ -300,6 +300,8 @@ export interface ModelInfo {
   default_effort: Effort;
   /** The evaluation result on this model, or null if it has not been evaluated. */
   evaluated: string | null;
+  /** Runs on our own GPU server, with no per-token charge. Absent from older services. */
+  self_hosted?: boolean;
 }
 
 export interface ModelCatalog {

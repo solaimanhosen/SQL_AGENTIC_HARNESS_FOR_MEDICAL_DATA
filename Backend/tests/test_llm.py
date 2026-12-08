@@ -34,6 +34,8 @@ def test_every_catalog_model_thinks_adaptively_at_the_chosen_effort():
 
     settings = load_settings({})
     for option in CATALOG:
+        if option.self_hosted:
+            continue  # its own request, tested below
         payload = build_chat_model(settings, model=option.id, effort="low")._get_request_payload([HumanMessage("hi")])
         assert payload["model"] == option.id
         assert payload["output_config"] == {"effort": "low"}
@@ -150,3 +152,54 @@ def test_caching_changes_nothing_else_in_the_request(monkeypatch, sample_db_path
             system = "".join(block["text"] for block in system)
     on["system"] = system
     assert on == off
+
+
+def _local_settings(**env):
+    return load_settings({"SQL_AGENT_LOCAL_MODEL_URL": "http://127.0.0.1:11435", **env})
+
+
+def test_a_self_hosted_model_is_sent_only_what_its_server_understands():
+    from sql_agent.llm import LOCAL_MAX_TOKENS, LOCAL_THINKING, LOCAL_TIMEOUT_SECONDS
+    from sql_agent.models import CATALOG
+
+    settings = _local_settings()
+    local = [option for option in CATALOG if option.self_hosted]
+    assert {option.id for option in local} == {"qwen3.8-27b-local", "glm-4.7-flash-local"}
+    for option in local:
+        model = build_chat_model(settings, model=option.id, effort="high")
+        payload = model._get_request_payload([HumanMessage("hi")])
+        # The alias on the server is the catalog id, so the name sent is the name served.
+        assert payload["model"] == option.id
+        assert payload["thinking"] == LOCAL_THINKING
+        assert payload["max_tokens"] == LOCAL_MAX_TOKENS
+        # No Anthropic-only fields: betas, the refusal fallback, effort, cache markers.
+        assert not {"betas", "fallbacks", "output_config", "cache_control"} & payload.keys()
+        assert model.anthropic_api_url == "http://127.0.0.1:11435"
+        assert model.default_request_timeout == LOCAL_TIMEOUT_SECONDS
+        assert model.max_retries == 0, "a lost generation is asked again by the evaluation, never twice silently"
+        assert model.anthropic_api_key.get_secret_value(), "the client refuses to send a request without a key"
+
+
+def test_a_self_hosted_output_limit_is_its_own_and_can_only_go_down():
+    settings = _local_settings()
+
+    def sent(max_tokens):
+        model = build_chat_model(settings, model="glm-4.7-flash-local", max_tokens=max_tokens)
+        return model._get_request_payload([HumanMessage("hi")])["max_tokens"]
+
+    assert sent(None) == 12_000
+    assert sent(5_000) == 5_000
+    assert sent(50_000) == 12_000
+
+
+def test_a_self_hosted_model_is_never_built_without_its_server():
+    import pytest
+
+    with pytest.raises(ValueError, match="SQL_AGENT_LOCAL_MODEL_URL"):
+        build_chat_model(load_settings({}), model="qwen3.8-27b-local")
+
+
+def test_the_claude_request_is_unchanged_when_a_local_server_is_set():
+    assert _request_payload({"SQL_AGENT_LOCAL_MODEL_URL": "http://127.0.0.1:11435"}) == _request_payload({})
+    claude = build_chat_model(_local_settings(), model="claude-haiku-5-5")
+    assert claude.anthropic_api_url != "http://127.0.0.1:11435"

@@ -543,3 +543,82 @@ def test_a_call_cut_off_at_the_output_limit_is_still_counted(offline_agent):
 def test_the_output_limit_for_one_question_reaches_the_model(offline_agent):
     offline_agent.answer("How many?", max_tokens=6000)
     assert offline_agent.built[-1]["max_tokens"] == 6000
+
+
+# Self-hosted models: the answer is handed in through a tool, and the server is the alias.
+
+
+def test_a_self_hosted_model_hands_in_its_answer_through_a_tool_with_capped_retries(offline_agent):
+    from langchain.agents.structured_output import ProviderStrategy, ToolStrategy
+
+    from sql_agent.agent import ANSWER_RETRIES, LOCAL_ANSWER_RULE
+
+    offline_agent.answer("How many?", model="qwen3.8-27b-local", effort="high")
+    made = offline_agent.created[-1]
+    strategy = made["response_format"]
+    assert isinstance(strategy, ToolStrategy) and strategy.schema is StructuredAnswer
+    assert made["system_prompt"].endswith(LOCAL_ANSWER_RULE)
+    assert made["middleware"] == [], "no prompt-cache markers for a server that does not take them"
+    # LangChain would retry a malformed answer without limit; ours stops after ANSWER_RETRIES.
+    handler = strategy.handle_errors
+    for _ in range(ANSWER_RETRIES):
+        assert "StructuredAnswer" in handler(ValueError("headline is missing"))
+    with pytest.raises(Exception, match="headline is missing"):
+        handler(ValueError("headline is missing"))
+
+    offline_agent.answer("How many?", model="claude-haiku-5-5")
+    assert isinstance(offline_agent.created[-1]["response_format"], ProviderStrategy)
+    assert not offline_agent.created[-1]["system_prompt"].endswith(LOCAL_ANSWER_RULE)
+
+
+def test_prompt_caching_is_never_asked_of_a_self_hosted_model(offline_agent):
+    offline_agent.settings = dataclasses.replace(offline_agent.settings, prompt_caching=True)
+    offline_agent.answer("How many?", model="glm-4.7-flash-local", effort="high")
+    assert offline_agent.created[-1]["middleware"] == []
+    offline_agent.answer("How many?", model="claude-haiku-5-5")
+    assert len(offline_agent.created[-1]["middleware"]) == 1
+
+
+def test_a_self_hosted_model_that_keeps_getting_the_form_wrong_ends_with_a_clear_message(offline_agent):
+    from sql_agent.agent import NO_VALID_ANSWER_MESSAGE, AgentError, _AnswerRetriesExhausted
+
+    question = HumanMessage("How many?")
+    offline_agent.graph.script = [("values", {"messages": [question]}), _AnswerRetriesExhausted("headline missing")]
+    with pytest.raises(AgentError) as failed:
+        offline_agent.answer("How many?", model="qwen3.8-27b-local", effort="high")
+    assert str(failed.value) == NO_VALID_ANSWER_MESSAGE
+
+
+def test_a_self_hosted_call_is_counted_on_the_model_asked_for_and_the_answer_call_asks_for_no_work(offline_agent):
+    question = HumanMessage("How many?")
+    work = _priced_call((900, 40), calls=("run_sql",), served="qwen3.8:27b-q8_0")
+    answer = _priced_call((1200, 300), calls=("StructuredAnswer",), served="qwen3.8:27b-q8_0")
+    offline_agent.graph.script = [
+        ("values", {"messages": [question]}),
+        ("values", {"messages": [question, work]}),
+        ("values", {"messages": [question, work, answer], **FINAL}),
+    ]
+    steps, limits_asked = [], []
+
+    def over_limit():
+        limits_asked.append(True)
+        return None
+
+    result = offline_agent.answer(
+        "How many?", model="qwen3.8-27b-local", effort="high", on_step=steps.append, over_limit=over_limit
+    )
+    # The server may report the tag behind the alias; the run is still the model asked for.
+    assert [call.model for call in result.calls] == ["qwen3.8-27b-local", "qwen3.8-27b-local"]
+    assert len(limits_asked) == 1, "handing in the answer is not more work to stop before"
+    turns = [step["detail"] for step in steps if step["kind"] == "turn"]
+    assert turns == ["Asked for 1 query", "Wrote the answer"]
+
+
+def test_a_connection_that_drops_part_way_is_a_connection_failure():
+    import httpcore2
+    import httpx2
+
+    from sql_agent.agent import UNREACHABLE_MESSAGE, describe_failure
+
+    for error in (httpx2.RemoteProtocolError("peer closed connection"), httpcore2.ReadError("reset"), httpx2.ReadTimeout("slow")):
+        assert describe_failure(error) == ("connection", UNREACHABLE_MESSAGE)

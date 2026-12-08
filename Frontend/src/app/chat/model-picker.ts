@@ -20,8 +20,12 @@ const EFFORT_HINTS: Record<Effort, string> = {
   max: 'As much thinking as the model allows. Slowest.',
 };
 
-/** "$5 / $25 per million tokens", from the catalog's base prices. */
+/**
+ * "$5 / $25 per million tokens", from the catalog's base prices. A self-hosted model has no
+ * per-token price: it runs on our own GPU server, so it says that instead of "$0.00".
+ */
 export function priceText(model: ModelInfo): string {
+  if (model.self_hosted) return 'Self-hosted · no per-token charge';
   const dollars = (value: number) => `$${value < 1 ? value.toFixed(2) : value.toFixed(0)}`;
   return `${dollars(model.input_price)} / ${dollars(model.output_price)} per million tokens`;
 }

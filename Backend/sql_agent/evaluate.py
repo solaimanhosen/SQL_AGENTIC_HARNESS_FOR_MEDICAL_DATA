@@ -45,8 +45,8 @@ from pathlib import Path
 
 import anthropic
 
-from . import analytics
-from .agent import AgentResult, ModelCall, SqlAgent, describe_failure
+from . import analytics, localserver
+from .agent import TRANSPORT_ERRORS, AgentResult, ModelCall, SqlAgent, describe_failure
 from .config import BACKEND_DIR, ConfigError, Settings, load_settings
 from .datasets import DATASET_IDS, get_dataset
 from .db import ReadOnlyDatabase
@@ -359,8 +359,9 @@ def run_case(
         error = f"{type(exc).__name__}: {exc}"
         kind = (describe_failure(exc) or ("crash", ""))[0]
         # An API problem such as an expired key, no credit or a rate limit says nothing
-        # about the agent, so it must not be scored as a wrong answer.
-        unavailable = isinstance(exc, anthropic.APIError)
+        # about the agent, so it must not be scored as a wrong answer. Nor does a connection
+        # to a model server that dropped while a reply was being read.
+        unavailable = isinstance(exc, (anthropic.APIError, *TRANSPORT_ERRORS))
     elapsed_total = time.perf_counter() - started
 
     row: dict = {
@@ -795,6 +796,11 @@ class Campaign:
     agent_factory: Callable[[Settings, str], SqlAgent] | None = None
     """Builds the agent for a dataset. Tests pass a stand-in; left out, the real agent is used."""
     arguments: list[str] = field(default_factory=list)
+    server_hourly_usd: float | None = None
+    """What the self-hosted model's server costs an hour, so a run's cost per question can be
+    worked out from its time. Recorded in the manifest; None for Claude-only campaigns."""
+    server_check: Callable[[str, str], dict] = localserver.check
+    """Reads the self-hosted server's details for a run. Tests pass a stand-in."""
     _write_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def _agent(self, dataset_id: str, caching: bool) -> SqlAgent:
@@ -823,6 +829,7 @@ class Campaign:
             "git": _git_state(),
             "versions": _versions(),
             "budget_usd": self.budget.limit,
+            "server_hourly_usd": self.server_hourly_usd,
             "workers": self.workers,
             "planned": [spec.as_dict() for spec in specs],
             "finished": [],
@@ -871,6 +878,12 @@ class Campaign:
             "questions": len(cases),
             "workers": self.workers,
         }
+        option = find_model(spec.model)
+        if option is not None and option.self_hosted:
+            # Stops the run here if the server or its model is missing, and records exactly
+            # which model file, quantisation and settings answered.
+            run_info["server"] = self.server_check(self.settings.local_model_url, spec.model)
+            run_info["server_hourly_usd"] = self.server_hourly_usd
         # Written now as well as at the end, so a run that is interrupted is still read.
         write_json(folder / "run.json", run_info)
 
@@ -1125,6 +1138,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--first-repeat", type=int, default=1, help="in a campaign, the number of the first repeat")
     parser.add_argument("--prompt-caching", choices=("off", "on"), help="send cache markers or not, instead of SQL_AGENT_PROMPT_CACHING")
     parser.add_argument("--budget-usd", type=float, help="in a campaign, stop before the campaign's total cost would pass this")
+    parser.add_argument(
+        "--server-hourly-usd",
+        type=float,
+        help="in a campaign on a self-hosted model, what its GPU server costs an hour, for cost per question",
+    )
     parser.add_argument("--workers", type=int, default=1, help="in a campaign, questions asked at once (caching-on runs are always one at a time)")
     parser.add_argument("--rescore", action="store_true", help="score a campaign's saved traces again, no model calls")
     parser.add_argument("--current-questions", action="store_true", help="with --rescore, use the question files as they are now")
@@ -1210,8 +1228,19 @@ def _check_set(dataset_id: str, settings: Settings, args: argparse.Namespace) ->
 def _run_single(dataset_id: str, settings: Settings, args: argparse.Namespace) -> int:
     # Whoever runs the evaluation operates the service, so every model is open to them.
     option, effort = resolve_choice(
-        (args.model or [None])[0], args.effort, default_model=settings.model, default_effort=settings.effort, admin=True
+        (args.model or [None])[0],
+        args.effort,
+        default_model=settings.model,
+        default_effort=settings.effort,
+        admin=True,
+        local_enabled=settings.local_models_enabled,
     )
+    if option.self_hosted:
+        try:
+            localserver.check(settings.local_model_url, option.id)
+        except localserver.LocalServerError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     settings = dataclasses.replace(settings, model=option.id, effort=effort)
     dataset = get_dataset(dataset_id)
     questions = args.questions or dataset.questions_path
@@ -1246,8 +1275,24 @@ def _run_campaign(dataset_ids: list[str], settings: Settings, args: argparse.Nam
     for repeat in range(args.first_repeat, args.first_repeat + args.repeats):
         for dataset_id in dataset_ids:
             for model in models:
-                option, effort = resolve_choice(model, args.effort, default_model=settings.model, default_effort=settings.effort, admin=True)
-                specs.append(RunSpec(dataset_id, option.id, effort, bool(settings.prompt_caching), repeat))
+                option, effort = resolve_choice(
+                    model,
+                    args.effort,
+                    default_model=settings.model,
+                    default_effort=settings.effort,
+                    admin=True,
+                    local_enabled=settings.local_models_enabled,
+                )
+                # A self-hosted server takes no cache markers, so its runs are caching-off.
+                caching = bool(settings.prompt_caching) and not option.self_hosted
+                specs.append(RunSpec(dataset_id, option.id, effort, caching, repeat))
+    for model_id in sorted({spec.model for spec in specs if find_model(spec.model).self_hosted}):
+        try:
+            found = localserver.check(settings.local_model_url, model_id)
+        except localserver.LocalServerError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"{model_id}: {found['parent_model'] or model_id} {found['quantization']} on Ollama {found['server_version']}")
     budget = Budget(args.budget_usd, spent=campaign_spend(args.campaign) if args.campaign.exists() else 0.0)
     campaign = Campaign(
         root=args.campaign,
@@ -1259,6 +1304,7 @@ def _run_campaign(dataset_ids: list[str], settings: Settings, args: argparse.Nam
         limit=args.limit,
         per_category=args.per_category,
         arguments=list(arguments),
+        server_hourly_usd=args.server_hourly_usd,
     )
     print(f"Campaign {args.campaign}: {len(specs)} runs, ${budget.spent:.2f} spent so far" + (f", stopping at ${budget.limit:.2f}" if budget.limit is not None else ""))
     session = campaign.run(specs)

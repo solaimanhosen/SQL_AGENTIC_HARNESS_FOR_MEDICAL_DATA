@@ -104,6 +104,13 @@ class Settings:
     prompt_caching: bool = False
     """Whether the instructions, tools and earlier messages are sent with cache markers, so the
     API charges less for the part of each model call it has seen before. Off until measured."""
+    local_model_url: str = ""
+    """The self-hosted model server (Ollama), such as http://127.0.0.1:11435, or "" when there is
+    none. The self-hosted models in models.py are offered only while this is set."""
+
+    @property
+    def local_models_enabled(self) -> bool:
+        return bool(self.local_model_url)
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -116,7 +123,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         env = os.environ
 
     model = _parse_model(env.get("SQL_AGENT_MODEL", DEFAULT_MODEL))
+    local_model_url = _parse_local_model_url(env.get("SQL_AGENT_LOCAL_MODEL_URL", ""))
+    option = find_model(model)
+    if option is not None and option.self_hosted and not local_model_url:
+        raise ConfigError(f"SQL_AGENT_MODEL is {model}, a self-hosted model, but SQL_AGENT_LOCAL_MODEL_URL is not set")
     return Settings(
+        local_model_url=local_model_url,
         model=model,
         effort=_parse_effort(env.get("SQL_AGENT_EFFORT", DEFAULT_EFFORT), model),
         max_tokens=_parse_max_tokens(env.get("SQL_AGENT_MAX_TOKENS", str(DEFAULT_MAX_TOKENS))),
@@ -176,6 +188,16 @@ def _parse_public_url(raw: str) -> str:
     value = raw.strip().rstrip("/")
     if not value.startswith(("http://", "https://")) or " " in value:
         raise ConfigError(f"SQL_AGENT_PUBLIC_URL must be an http or https address; got {raw!r}")
+    return value
+
+
+def _parse_local_model_url(raw: str) -> str:
+    """"" means no self-hosted model server. Anything else must be an http(s) address."""
+    value = raw.strip().rstrip("/")
+    if not value:
+        return ""
+    if not value.startswith(("http://", "https://")) or " " in value:
+        raise ConfigError(f"SQL_AGENT_LOCAL_MODEL_URL must be an http or https address, or empty; got {raw!r}")
     return value
 
 

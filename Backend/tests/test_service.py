@@ -775,6 +775,22 @@ def test_the_models_on_offer_are_listed_with_the_default(settings, db):
     assert haiku["input_price"] == 0.10 and haiku["evaluated"] == find_model("claude-haiku-5-5").evaluated
     sonnet_5 = next(model for model in body["models"] if model["id"] == "claude-sonnet-5")
     assert sonnet_5["evaluated"] is None, "not run, so the picker says Not yet evaluated"
+    assert not any(model["self_hosted"] for model in body["models"])
+    assert "qwen3.8-27b-local" not in ids, "no self-hosted server is set, so none is offered"
+    refused = client.post("/api/ask", json={"question": "How many?", "model": "qwen3.8-27b-local", "effort": "high"})
+    assert refused.status_code == 422 and refused.json()["error"] == "model_choice"
+
+
+def test_self_hosted_models_are_offered_to_everyone_while_their_server_is_set(settings, db):
+    import dataclasses
+
+    client, agent = _client(dataclasses.replace(settings, local_model_url="http://127.0.0.1:11435"), db)
+    body = client.get("/api/models").json()
+    local = {model["id"]: model for model in body["models"] if model["self_hosted"]}
+    assert set(local) == {"qwen3.8-27b-local", "glm-4.7-flash-local"}
+    assert local["qwen3.8-27b-local"]["input_price"] == 0 and local["qwen3.8-27b-local"]["efforts"] == ["high"]
+    answer = client.post("/api/ask", json={"question": "How many?", "model": "glm-4.7-flash-local", "effort": "high"})
+    assert answer.status_code == 200 and agent.choices[-1] == ("glm-4.7-flash-local", "high")
 
 
 def test_a_question_runs_on_the_model_and_effort_chosen_and_records_them(settings, db):

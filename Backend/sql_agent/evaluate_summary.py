@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import argparse
 import math
 import sys
 from collections import Counter, defaultdict
@@ -314,6 +315,14 @@ def by_model(cases: list[Row], runs: dict[Key, Row]) -> list[Row]:
         costs = [sum(row.get("cost_usd") or 0 for row in repeat) for repeat in repeats.values()]
         walls = [runs.get((dataset, model, caching, repeat), {}).get("elapsed_s") for (repeat,) in repeats]
         served = sorted({name for row in rows for name in row.get("models_served") or ()})
+        # A self-hosted model costs its server's time, not tokens: the run's wall-clock time at
+        # the hourly price recorded with it, divided by the questions it answered.
+        server = []
+        for (repeat,), repeat_rows in repeats.items():
+            run = runs.get((dataset, model, caching, repeat), {})
+            hourly, wall = run.get("server_hourly_usd"), run.get("elapsed_s")
+            if hourly and wall is not None and repeat_rows:
+                server.append(hourly * wall / 3600 / len(repeat_rows))
         table.append(
             {
                 "dataset": dataset,
@@ -327,6 +336,7 @@ def by_model(cases: list[Row], runs: dict[Key, Row]) -> list[Row]:
                 "cost_per_set_usd": mean(costs),
                 "runtime_per_set_s": mean(walls),
                 "answer_time_per_set_s": mean(sum(row.get("elapsed_total_s") or 0 for row in repeat) for repeat in repeats.values()),
+                "server_cost_per_question_usd": mean(server) if server else None,
                 "models_served": served,
                 "served_as_asked": served in ([model], []),
             }
@@ -665,16 +675,30 @@ def _money(value: float | None, places: int = 2) -> str:
     return "n/a" if value is None else f"${value:,.{places}f}"
 
 
+def _pct_number(value: float | None) -> str:
+    """A percentage already scaled to 100, or "n/a" when it cannot be computed (a $0 model)."""
+    return "n/a" if value is None else f"{value:.1f}%"
+
+
 def _seconds(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.1f} s"
 
 
-def summary_markdown(root: Path, cases: list[Row], errors: list[Row], tables: dict[str, list[Row]]) -> str:
+def summary_markdown(
+    root: Path,
+    cases: list[Row],
+    errors: list[Row],
+    tables: dict[str, list[Row]],
+    *,
+    sources: Sequence[Path] = (),
+    incomplete: Sequence[Row] = (),
+) -> str:
     manifest_path = root / "MANIFEST.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     sessions = manifest.get("sessions", [])
+    title = f"# Evaluation comparison: {', '.join(source.name for source in sources)}" if sources else f"# Evaluation campaign: {root.name}"
     lines = [
-        f"# Evaluation campaign: {root.name}",
+        title,
         "",
         "Built from the saved results by `python -m sql_agent.evaluate_summary`. Every figure here is",
         "computed from `runs/`; nothing is typed in. Column meanings are in `DATA_DICTIONARY.md`.",
@@ -682,7 +706,15 @@ def summary_markdown(root: Path, cases: list[Row], errors: list[Row], tables: di
         f"- Cases saved: {len(cases):,}. Attempts not scored because the API was unavailable: {len(errors):,}.",
         f"- Spent: {_money(sum(row.get('cost_usd') or 0 for row in [*cases, *errors]))}.",
     ]
-    if sessions:
+    if sources:
+        lines.append(f"- Read from {len(sources)} campaigns: {', '.join(f'`{source}`' for source in sources)}. Each keeps its own raw results and checksums.")
+    if incomplete:
+        lines.append(f"- Left out because they stopped before every question was asked: {len(incomplete)} run(s).")
+        lines += [
+            f"  - {row['dataset']} {row['model']} caching {row['caching']} repeat {row['repeat']}: {row['answered']} of {row['questions']} questions"
+            for row in incomplete
+        ]
+    if sessions and not sources:
         commits = sorted({session.get("git", {}).get("commit", "")[:10] for session in sessions} - {""})
         lines.append(f"- Run between {sessions[0].get('started_at')} and {sessions[-1].get('ended_at', 'not finished')}, on commit {', '.join(commits) or 'unknown'}.")
     lines += ["", "## Each model on each question set", ""]
@@ -706,7 +738,7 @@ def summary_markdown(root: Path, cases: list[Row], errors: list[Row], tables: di
             lines.append(
                 f"| {row['dataset']} | {row['model']} | {_money(row['cost_per_question_off_usd'], 4)} | "
                 f"{_money(row['cost_per_question_on_warm_usd'], 4)} | {_money(row['cost_per_question_on_cold_usd'], 4)} | "
-                f"{row['saving_warm_pct']:.1f}% | {row['saving_cold_pct']:.1f}% | {_percent(row['cache_read_share_of_input'])} |"
+                f"{_pct_number(row['saving_warm_pct'])} | {_pct_number(row['saving_cold_pct'])} | {_percent(row['cache_read_share_of_input'])} |"
             )
     lines += ["", "## Tables", ""]
     lines += ["| File | Holds |", "|---|---|", "| `tables/cases.csv` | One row per question asked, with every measure |", "| `tables/calls.csv` | One row per model call |"]
@@ -789,6 +821,7 @@ MEASURES: dict[str, str] = {
     "retry_rate": "Tool calls made straight after a failure, divided by all queries.",
     "first_sql_success_rate": "Share of runs whose first query succeeded.",
     "over_query_budget_rate": "Among questions with a query budget, the share that went over it. Reported, not part of accuracy.",
+    "server_cost_per_question_usd": "For a self-hosted model: its server's hourly price times the run's wall-clock time, divided by the questions answered. Empty for API models.",
     "models_served": "Models that served the calls.",
     "served_as_asked": "True when the only model that served was the one asked for.",
 }
@@ -807,50 +840,115 @@ def write_checksums(root: Path, target: Path, files: Iterable[Path]) -> None:
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def build(root: Path) -> dict[str, list[Row]]:
-    """Write every table of a campaign and return them."""
-    cases, calls, errors = load_campaign(root)
-    if not cases:
-        raise SystemExit(f"No saved results under {root / 'runs'}.")
+def load_runs(root: Path) -> dict[Key, Row]:
+    """Each run.json of a campaign, keyed by dataset, model, caching and repeat."""
     runs = {}
     for run_path in (root / "runs").rglob("run.json"):
         run = json.loads(run_path.read_text(encoding="utf-8"))
         runs[(run["dataset"], run["model"], "on" if run["caching"] else "off", run["repeat"])] = run
+    return runs
+
+
+def incomplete_runs(cases: list[Row], errors: list[Row], runs: dict[Key, Row]) -> list[Row]:
+    """Runs that stopped before every question was answered or found unavailable.
+
+    Such a run is kept as it is in `runs/` but left out of every table: its accuracy and cost
+    would describe a different, easier or harder, set of questions than the others.
+    """
+    answered = group(cases, "dataset", "model", "caching", "repeat")
+    unavailable = group(errors, "dataset", "model", "caching", "repeat")
+    short = []
+    for key, run in sorted(runs.items(), key=lambda item: tuple(str(part) for part in item[0])):
+        done = {row["case"] for row in answered.get(key, [])}
+        lost = {row["case"] for row in unavailable.get(key, [])} - done
+        planned = run.get("questions") or 0
+        if len(done) + len(lost) < planned:
+            short.append(
+                {"dataset": key[0], "model": key[1], "caching": key[2], "repeat": key[3], "answered": len(done), "questions": planned}
+            )
+    return short
+
+
+def build(root: Path, also: Sequence[Path] = (), out: Path | None = None) -> dict[str, list[Row]]:
+    """Write every table of a campaign, or of several campaigns read together, and return them.
+
+    With `also`, the runs of the other campaigns are read beside this one's, which is how a
+    new campaign is compared with an archived one without writing anything into the archive.
+    `out` is where tables, SUMMARY.md and DATA_DICTIONARY.md go; by default the campaign itself.
+    """
+    sources = [root, *also]
+    out_root = out or root
+    cases, calls, errors, runs = [], [], [], {}
+    held_by: dict[Key, Path] = {}
+    for source in sources:
+        more_runs = load_runs(source)
+        for run_key in more_runs:
+            if run_key in held_by:
+                raise SystemExit(
+                    f"{held_by[run_key]} and {source} both hold the run {' '.join(str(part) for part in run_key)}; "
+                    "read together, their answers would be mixed."
+                )
+            held_by[run_key] = source
+        more_cases, more_calls, more_errors = load_campaign(source)
+        cases += more_cases
+        calls += more_calls
+        errors += more_errors
+        runs.update(more_runs)
+    short = incomplete_runs(cases, errors, runs)
+    left_out = {(row["dataset"], row["model"], row["caching"], row["repeat"]) for row in short}
+    if left_out:
+        key = lambda row: (row["dataset"], row["model"], row["caching"], row["repeat"])  # noqa: E731
+        cases = [row for row in cases if key(row) not in left_out]
+        calls = [row for row in calls if key(row) not in left_out]
+        errors = [row for row in errors if key(row) not in left_out]
+    if not cases:
+        raise SystemExit(f"No complete saved results under {', '.join(str(source / 'runs') for source in sources)}.")
 
     tables: dict[str, list[Row]] = {"by_model": by_model(cases, runs)}
     for name, (_, builder) in TABLES.items():
         if builder is not None:
             tables[name] = builder(cases, calls)
 
-    out = root / "tables"
-    out.mkdir(exist_ok=True)
-    write_csv(out / "cases.csv", cases, list(CASE_COLUMNS))
-    write_csv(out / "calls.csv", calls, list(CALL_COLUMNS))
+    out_dir = out_root / "tables"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_csv(out_dir / "cases.csv", cases, list(CASE_COLUMNS))
+    write_csv(out_dir / "calls.csv", calls, list(CALL_COLUMNS))
     sheets: dict[str, tuple[Sequence[str], Sequence[Row]]] = {}
     for name, rows in tables.items():
         columns = list(dict.fromkeys(column for row in rows for column in row))
-        write_csv(out / f"{name}.csv", rows, columns)
+        write_csv(out_dir / f"{name}.csv", rows, columns)
         sheets[name] = (columns, rows)
     sheets["cases"] = (list(CASE_COLUMNS), cases)
-    write_workbook(out / "tables.xlsx", sheets)
-    (root / "SUMMARY.md").write_text(summary_markdown(root, cases, errors, tables), encoding="utf-8")
-    (root / "DATA_DICTIONARY.md").write_text(data_dictionary(tables), encoding="utf-8")
+    write_workbook(out_dir / "tables.xlsx", sheets)
+    summary = summary_markdown(root, cases, errors, tables, sources=sources if also else (), incomplete=short)
+    (out_root / "SUMMARY.md").write_text(summary, encoding="utf-8")
+    (out_root / "DATA_DICTIONARY.md").write_text(data_dictionary(tables), encoding="utf-8")
 
-    raw = [root / "MANIFEST.json", *(root / "inputs").rglob("*"), *(root / "runs").rglob("*")]
-    write_checksums(root, root / "SHA256SUMS", raw)
+    if out_root == root and not also:
+        # The raw results' checksums belong to the campaign that holds them.
+        raw = [root / "MANIFEST.json", *(root / "inputs").rglob("*"), *(root / "runs").rglob("*")]
+        write_checksums(root, root / "SHA256SUMS", raw)
     # The workbook is left out: a spreadsheet file carries the time it was written.
-    write_checksums(root, out / "SHA256SUMS", [path for path in out.glob("*.csv")])
+    write_checksums(out_root, out_dir / "SHA256SUMS", [path for path in out_dir.glob("*.csv")])
     return tables
 
 
 def main(argv: list[str] | None = None) -> int:
-    arguments = sys.argv[1:] if argv is None else argv
-    if len(arguments) != 1:
-        print("Usage: python -m sql_agent.evaluate_summary <campaign folder>", file=sys.stderr)
-        return 1
-    root = Path(arguments[0])
-    tables = build(root)
-    print(f"Wrote {len(tables) + 2} tables to {root / 'tables'}, with SUMMARY.md and DATA_DICTIONARY.md")
+    parser = argparse.ArgumentParser(
+        prog="python -m sql_agent.evaluate_summary",
+        description="Build the tables of an evaluation campaign from its saved results. No model calls.",
+    )
+    parser.add_argument("campaign", type=Path, help="the campaign folder")
+    parser.add_argument(
+        "--also", type=Path, action="append", default=[], help="another campaign to read beside it, never written to"
+    )
+    parser.add_argument("--out", type=Path, help="where the tables go; by default the campaign folder")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.also and args.out is None:
+        parser.error("--also needs --out, so nothing is written into a campaign that is only read")
+    out = args.out or args.campaign
+    tables = build(args.campaign, args.also, args.out)
+    print(f"Wrote {len(tables) + 2} tables to {out / 'tables'}, with SUMMARY.md and DATA_DICTIONARY.md")
     for row in tables["by_model"]:
         print(
             f"  {row['dataset']:<8} {row['model']:<20} caching {row['caching']:<3} "

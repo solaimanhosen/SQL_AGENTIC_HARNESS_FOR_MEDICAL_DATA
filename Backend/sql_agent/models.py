@@ -19,6 +19,7 @@ which every prompt here is.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -47,6 +48,15 @@ class ModelOption:
     """USD per million input tokens read from the prompt cache. None for a model whose price
     has not been looked up; such tokens are then charged at the full input price, which can
     only overstate. There are none unless SQL_AGENT_PROMPT_CACHING is on."""
+    provider: Literal["anthropic", "local"] = "anthropic"
+    """Where the model runs. "local" is a self-hosted model behind SQL_AGENT_LOCAL_MODEL_URL,
+    reached through the server's Anthropic-compatible Messages endpoint (Ollama). Its id is
+    also the name the server knows it by: an alias made with `ollama cp`, so the quantisation
+    behind it is the server's choice and is recorded from the server, not assumed here."""
+
+    @property
+    def self_hosted(self) -> bool:
+        return self.provider == "local"
 
     def cost(
         self, input_tokens: int, output_tokens: int, *, cache_read_tokens: int = 0, cache_write_tokens: int = 0
@@ -123,6 +133,30 @@ CATALOG: tuple[ModelOption, ...] = (
         cache_read_price=0.25,
         admin_only=True,
     ),
+    # Self-hosted, chosen on 7 December 2026 (Documents/local-models.md). Offered only while
+    # SQL_AGENT_LOCAL_MODEL_URL is set. No per-token price: the cost is the server's time.
+    ModelOption(
+        id="qwen3.8-27b-local",
+        label="Qwen3.8 27B (self-hosted)",
+        description="An open-weight model on our own GPU server. Nothing leaves our servers.",
+        input_price=0.0,
+        output_price=0.0,
+        cache_read_price=0.0,
+        efforts=("high",),
+        refusal_fallback=False,
+        provider="local",
+    ),
+    ModelOption(
+        id="glm-4.7-flash-local",
+        label="GLM-4.7-Flash (self-hosted)",
+        description="A fast open-weight model on our own GPU server. Nothing leaves our servers.",
+        input_price=0.0,
+        output_price=0.0,
+        cache_read_price=0.0,
+        efforts=("high",),
+        refusal_fallback=False,
+        provider="local",
+    ),
 )
 
 _BY_ID = {option.id: option for option in CATALOG}
@@ -136,9 +170,17 @@ def find_model(model_id: str) -> ModelOption | None:
     return _BY_ID.get(model_id)
 
 
-def available_models(*, admin: bool) -> tuple[ModelOption, ...]:
-    """The models this person may pick, in the order the picker shows them."""
-    return tuple(option for option in CATALOG if admin or not option.admin_only)
+def available_models(*, admin: bool, local_enabled: bool = False) -> tuple[ModelOption, ...]:
+    """The models this person may pick, in the order the picker shows them.
+
+    Self-hosted models appear only while a server for them is configured, so the picker
+    never offers a model that is not running.
+    """
+    return tuple(
+        option
+        for option in CATALOG
+        if (admin or not option.admin_only) and (local_enabled or not option.self_hosted)
+    )
 
 
 def resolve_choice(
@@ -148,17 +190,21 @@ def resolve_choice(
     default_model: str,
     default_effort: str,
     admin: bool,
+    local_enabled: bool = False,
 ) -> tuple[ModelOption, str]:
     """The model and effort a question will run with, or ModelChoiceError.
 
     A missing model means the default. A missing effort means the default effort when the
-    default model is used, and otherwise that model's own default.
+    default model is used, and otherwise that model's own default. A self-hosted model is
+    refused while no server for it is configured.
     """
     option = find_model(model or default_model)
     if option is None:
         raise ModelChoiceError(f"{model} is not one of the models offered here.")
     if option.admin_only and not admin:
         raise ModelChoiceError(f"{option.label} is offered to admins only.")
+    if option.self_hosted and not local_enabled:
+        raise ModelChoiceError(f"{option.label} runs on our own server, which is not switched on now.")
     if effort is None:
         effort = default_effort if option.id == default_model else option.default_effort
     if effort not in option.efforts:

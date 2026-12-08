@@ -306,7 +306,12 @@ def account_router(
         effort = changes.get("default_effort")
         if model is not None:
             option, effort = resolve_choice(
-                model, effort, default_model=settings.model, default_effort=settings.effort, admin=user.is_admin
+                model,
+                effort,
+                default_model=settings.model,
+                default_effort=settings.effort,
+                admin=user.is_admin,
+                local_enabled=settings.local_models_enabled,
             )
             model = option.id
         elif effort is not None and "default_model" not in changes:

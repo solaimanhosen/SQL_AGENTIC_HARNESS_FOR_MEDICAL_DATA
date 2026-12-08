@@ -50,7 +50,17 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .account_routes import InvalidCredentials, account_router
 from .admin_routes import DatasetError, SelfChange, admin_router
 from .accounts import AccountError, AccountStore, User
-from .agent import AgentError, AgentOverLimit, AgentResult, AgentStopped, ModelCall, SqlAgent, Turn, describe_failure
+from .agent import (
+    TRANSPORT_ERRORS,
+    AgentError,
+    AgentOverLimit,
+    AgentResult,
+    AgentStopped,
+    ModelCall,
+    SqlAgent,
+    Turn,
+    describe_failure,
+)
 from .appdb import AppDatabase
 from .auth import CSRF_HEADER, CsrfGuard, NotAllowed, NotSignedIn, Sessions, SignInThrottle, Throttled
 from .config import Settings, load_settings
@@ -129,6 +139,8 @@ class ModelOut(BaseModel):
     default_effort: str
     evaluated: str | None
     """The evaluation result on this model, or null if it has not been evaluated."""
+    self_hosted: bool = False
+    """Runs on our own GPU server, with no per-token charge, rather than on Anthropic's API."""
 
 
 class ModelsOut(BaseModel):
@@ -391,6 +403,10 @@ def create_app(
     async def failed(_: Request, exc: Exception) -> JSONResponse:
         return _error(*_failure(exc))
 
+    # A dropped connection to a model server, read part-way through a streamed reply.
+    for transport_error in TRANSPORT_ERRORS:
+        app.add_exception_handler(transport_error, failed)
+
     @app.exception_handler(NotSignedIn)
     async def not_signed_in(request: Request, _: NotSignedIn) -> JSONResponse:
         request.state.refused = "unauthenticated"
@@ -610,8 +626,9 @@ def create_app(
                     efforts=list(option.efforts),
                     default_effort=settings.effort if option.id == settings.model else option.default_effort,
                     evaluated=option.evaluated,
+                    self_hosted=option.self_hosted,
                 )
-                for option in available_models(admin=user.is_admin)
+                for option in available_models(admin=user.is_admin, local_enabled=settings.local_models_enabled)
             ],
         )
 
@@ -762,6 +779,7 @@ def _defaults(settings: Settings, user: User) -> tuple[str, str]:
                 default_model=settings.model,
                 default_effort=settings.effort,
                 admin=user.is_admin,
+                local_enabled=settings.local_models_enabled,
             )
             return option.id, effort
         except ModelChoiceError:
@@ -778,6 +796,7 @@ def _choose(settings: Settings, request: AskRequest, user: User) -> _Choice:
         default_model=default_model,
         default_effort=default_effort,
         admin=user.is_admin,
+        local_enabled=settings.local_models_enabled,
     )
     return _Choice(option.id, effort)
 
@@ -1122,7 +1141,7 @@ def _start(
         try:
             answer = await _run(agent, conversations, limits, usage, claim, question, on_step, on_draft, choice=choice)
             events.put_nowait(("answer", answer.model_dump(mode="json")))
-        except (AgentError, anthropic.APIError) as exc:
+        except (AgentError, anthropic.APIError, *TRANSPORT_ERRORS) as exc:
             status, kind, message = _failure(exc)
             events.put_nowait(("error", {"error": kind, "message": message, "status": status}))
         except Exception:
@@ -1156,7 +1175,7 @@ def _sse(event: str, data: dict) -> str:
 
 def _failure(exc: Exception) -> tuple[int, str, str]:
     """The status, kind and message for a failure of the agent or of the model provider."""
-    kind, message = describe_failure(exc) or ("api", "The Anthropic API returned an unexpected response.")
+    kind, message = describe_failure(exc) or ("api", "The model's server returned an unexpected response.")
     return FAILURE_STATUS[kind], kind, message
 
 

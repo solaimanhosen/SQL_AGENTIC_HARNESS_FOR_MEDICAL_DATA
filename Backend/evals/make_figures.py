@@ -45,7 +45,12 @@ MODELS = {
     "claude-opus-5": ("Opus 5", "#f2a600"),
     "claude-sonnet-5": ("Sonnet 5", "#ee7fac"),
     "claude-fable-5-1": ("Fable 5.1", "#6a4ce2"),
+    # Self-hosted. Checked with the dataviz palette validator against the three models above,
+    # all pairs: every check passes, the closest pair needing the legend and marker shape.
+    "qwen3.8-27b-local": ("Qwen3.8 27B", "#c2185b"),
+    "glm-4.7-flash-local": ("GLM-4.7-Flash", "#7a5c00"),
 }
+SELF_HOSTED = {"qwen3.8-27b-local", "glm-4.7-flash-local"}
 MODEL_ORDER = list(MODELS)
 DATASETS = {"synthea": "Synthea", "um": "Utilization management"}
 CATEGORIES = {
@@ -329,17 +334,21 @@ def cost_against_accuracy(tables: Path, style: dict):
                 found = pick(rows, dataset=dataset, model=model, caching=caching)
                 if not found:
                     continue
-                cost, accuracy = number(found[0]["cost_per_question_usd"]), number(found[0]["accuracy"])
+                # A self-hosted model has no token price; it is placed at its GPU server's time.
+                hosted = model in SELF_HOSTED
+                field = "server_cost_per_question_usd" if hosted else "cost_per_question_usd"
+                cost, accuracy = number(found[0].get(field)), number(found[0]["accuracy"])
                 if not cost or accuracy is None:
                     continue
                 filled = caching == "off"
+                marker = "D" if hosted else "o"
                 ax.scatter(
-                    [cost], [accuracy], s=(style["size"] * 0.9) ** 2, zorder=3, linewidths=2,
+                    [cost], [accuracy], s=(style["size"] * 0.9) ** 2, zorder=3, linewidths=2, marker=marker,
                     facecolors=colour_of(model) if filled else SURFACE, edgecolors=colour_of(model) if not filled else SURFACE,
                 )
                 if filled and model not in handles:
-                    handles[model] = ax.scatter([], [], s=(style["size"] * 0.9) ** 2, color=colour_of(model))
-                data.append({"dataset": dataset, "model": model, "caching": caching, "cost_per_question_usd": cost, "accuracy": accuracy})
+                    handles[model] = ax.scatter([], [], s=(style["size"] * 0.9) ** 2, color=colour_of(model), marker=marker)
+                data.append({"dataset": dataset, "model": model, "caching": caching, "cost_per_question_usd": cost, "accuracy": accuracy, "cost_basis": "server time" if hosted else "tokens"})
         ax.set_xscale("log")
         ax.xaxis.set_major_formatter(lambda value, _: f"${value:g}")
         ax.xaxis.set_minor_formatter(lambda value, _: "")
@@ -350,8 +359,13 @@ def cost_against_accuracy(tables: Path, style: dict):
         grid(ax, "both")
     axes[0].set_ylabel("Questions answered correctly")
     legend_below(figure, list(handles.values()), [label_of(model) for model in handles], style, y=0.035)
+    notes = []
     if any(row["caching"] == "on" for row in data):
-        figure.text(0.01, 0.01, "Filled: prompt caching off. Hollow: prompt caching on.", color=INK_2, fontsize=style["size"] * 0.85)
+        notes.append("Filled: prompt caching off. Hollow: prompt caching on.")
+    if any(row["cost_basis"] == "server time" for row in data):
+        notes.append("Diamonds: self-hosted, priced at the GPU server's time per question.")
+    if notes:
+        figure.text(0.01, 0.01, " ".join(notes), color=INK_2, fontsize=style["size"] * 0.85)
     figure.tight_layout(rect=(0, 0.11, 1, 1))
     return figure, data
 

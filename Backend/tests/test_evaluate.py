@@ -916,3 +916,127 @@ def test_a_campaign_can_be_scored_again_under_corrected_question_files(campaign_
     assert all(row["questions_from"] == "current files" for row in rows)
     for path in campaign_root.rglob("rescored.jsonl"):
         path.unlink()
+
+
+# --------------------------------------------------------------------------- self-hosted models
+
+
+class _DroppedAgent(ScriptedAgent):
+    """A self-hosted server whose connection closes while a long reply is being read."""
+
+    def answer(self, question, **keywords):
+        import httpx2
+
+        raise httpx2.RemoteProtocolError("peer closed connection without sending complete message body")
+
+
+def test_a_connection_that_drops_while_a_reply_streams_is_not_scored(um_settings, um_cases, um_expected):
+    dropped = run_case(_DroppedAgent(um_settings, "um"), um_cases[0], um_expected, model="qwen3.8-27b-local")
+    assert dropped.unavailable and not dropped.passed and dropped.row["error_kind"] == "connection"
+
+
+LOCAL_QUESTIONS = frozenset({"cases_reviewed", "denied_inpatient_cases", "out_of_scope_capital"})
+SERVER = {"url": "http://127.0.0.1:11435", "server_version": "0.15.2", "model": "", "parent_model": "qwen3.8:27b-q8_0", "quantization": "Q8_0"}
+
+
+@pytest.fixture(scope="module")
+def local_root(tmp_path_factory, um_settings):
+    """A self-hosted model over three UM questions, its server read through a stand-in."""
+    root = tmp_path_factory.mktemp("local") / "local-eval"
+    asked = []
+
+    def server(url, model_id):
+        asked.append(model_id)
+        return {**SERVER, "model": model_id}
+
+    campaign = _campaign(root, um_settings, only=LOCAL_QUESTIONS, server_hourly_usd=1.861, server_check=server)
+    session = campaign.run([RunSpec("um", "qwen3.8-27b-local", "high", False, 1)])
+    assert len(session["finished"]) == 1 and asked == ["qwen3.8-27b-local"]
+    return root
+
+
+def test_a_self_hosted_run_records_its_server_and_costs_nothing_per_token(local_root):
+    run = local_root / "runs" / "um" / "qwen3.8-27b-local" / "caching-off" / "rep1"
+    info = json.loads((run / "run.json").read_text())
+    assert info["server"]["parent_model"] == "qwen3.8:27b-q8_0" and info["server"]["model"] == "qwen3.8-27b-local"
+    assert info["server_hourly_usd"] == 1.861 and info["questions"] == 3
+    rows = [json.loads(line) for line in (run / "results.jsonl").read_text().splitlines()]
+    assert sorted(row["case"] for row in rows) == sorted(LOCAL_QUESTIONS)
+    assert all(row["cost_usd"] == 0 and row["input_tokens"] > 0 for row in rows)
+    manifest = json.loads((local_root / "MANIFEST.json").read_text())
+    assert manifest["sessions"][0]["server_hourly_usd"] == 1.861
+    assert manifest["prices_usd_per_million_tokens"]["qwen3.8-27b-local"]["input"] == 0
+
+
+def test_a_missing_self_hosted_server_stops_the_campaign_before_any_question(tmp_path, monkeypatch):
+    from sql_agent import evaluate as evaluate_module
+    from sql_agent.localserver import LocalServerError
+
+    def unreachable(url, model_id):
+        raise LocalServerError(f"The self-hosted model server at {url} could not be reached")
+
+    monkeypatch.setenv("SQL_AGENT_LOCAL_MODEL_URL", "http://127.0.0.1:11435")
+    monkeypatch.setattr(evaluate_module.localserver, "check", unreachable)
+    root = tmp_path / "local-eval"
+    code = evaluate_module.main(["--campaign", str(root), "--dataset", "um", "--model", "glm-4.7-flash-local", "--effort", "high"])
+    assert code == 1 and not (root / "runs").exists()
+
+
+def test_a_self_hosted_model_is_refused_while_its_server_is_not_set(tmp_path, monkeypatch, capsys):
+    from sql_agent import evaluate as evaluate_module
+
+    monkeypatch.delenv("SQL_AGENT_LOCAL_MODEL_URL", raising=False)
+    code = evaluate_module.main(["--campaign", str(tmp_path / "x"), "--dataset", "um", "--model", "qwen3.8-27b-local"])
+    assert code == 1 and "not switched on" in capsys.readouterr().err
+    assert not (tmp_path / "x" / "runs").exists()
+
+
+def test_a_new_campaign_is_summarised_beside_an_archived_one_without_writing_to_it(local_root, campaign_root, tmp_path):
+    from sql_agent.evaluate_summary import build
+
+    before = {path: path.stat().st_mtime_ns for path in campaign_root.rglob("*") if path.is_file()}
+    tables = build(local_root, [campaign_root], tmp_path / "compare")
+    after = {path: path.stat().st_mtime_ns for path in campaign_root.rglob("*") if path.is_file()}
+    assert before == after, "the archived campaign is only read"
+    models = {(row["model"], row["caching"]) for row in tables["by_model"]}
+    assert ("qwen3.8-27b-local", "off") in models and ("claude-opus-5-5", "on") in models
+    local = next(row for row in tables["by_model"] if row["model"] == "qwen3.8-27b-local")
+    run = json.loads((local_root / "runs/um/qwen3.8-27b-local/caching-off/rep1/run.json").read_text())
+    assert local["cost_per_question_usd"] == 0
+    assert local["server_cost_per_question_usd"] == pytest.approx(1.861 * run["elapsed_s"] / 3600 / 3)
+    claude = next(row for row in tables["by_model"] if row["model"] == "claude-opus-5-5")
+    assert claude["server_cost_per_question_usd"] is None
+    summary = (tmp_path / "compare" / "SUMMARY.md").read_text()
+    assert summary.startswith("# Evaluation comparison: local-eval, rehearsal") and "Read from 2 campaigns" in summary
+    assert (tmp_path / "compare" / "tables" / "by_model.csv").exists()
+    assert not (tmp_path / "compare" / "SHA256SUMS").exists(), "raw checksums stay with the campaigns that hold the runs"
+
+
+def test_two_campaigns_holding_the_same_run_are_refused(campaign_root, tmp_path):
+    from sql_agent.evaluate_summary import build
+
+    copy = tmp_path / "copy"
+    shutil.copytree(campaign_root / "runs", copy / "runs")
+    with pytest.raises(SystemExit, match="both hold the run"):
+        build(campaign_root, [copy], tmp_path / "out")
+
+
+def test_a_run_that_stopped_part_way_is_listed_and_left_out(local_root, campaign_root, tmp_path):
+    from sql_agent.evaluate_summary import build
+
+    stopped = tmp_path / "stopped"
+    shutil.copytree(local_root, stopped)
+    run_json = stopped / "runs/um/qwen3.8-27b-local/caching-off/rep1/run.json"
+    info = json.loads(run_json.read_text())
+    run_json.write_text(json.dumps({**info, "questions": 5}))  # two questions were never asked
+    tables = build(stopped, [campaign_root], tmp_path / "out")
+    assert all(row["model"] != "qwen3.8-27b-local" for row in tables["by_model"])
+    summary = (tmp_path / "out" / "SUMMARY.md").read_text()
+    assert "Left out because they stopped before every question was asked: 1 run(s)." in summary
+    assert "um qwen3.8-27b-local caching off repeat 1: 3 of 5 questions" in summary
+
+
+def test_a_saving_that_cannot_be_computed_reads_n_a():
+    from sql_agent.evaluate_summary import _pct_number
+
+    assert _pct_number(None) == "n/a" and _pct_number(66.94) == "66.9%"

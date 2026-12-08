@@ -353,6 +353,13 @@ spending, and no question asked twice when it is run again:
     --model claude-opus-5-5 --repeats 3 --workers 4 --budget-usd 100   # costs money
 .venv/bin/python -m sql_agent.evaluate_summary evals/results/final-eval     # every table, free
 .venv/bin/python -m sql_agent.evaluate --campaign evals/results/final-eval --rescore   # score the saved traces again, free
+# A self-hosted model (Documents/local-models.md): its server's hourly price gives a cost per question,
+# and a new campaign is read beside the archived one without writing into it.
+SQL_AGENT_LOCAL_MODEL_URL=http://127.0.0.1:11435 .venv/bin/python -m sql_agent.evaluate \
+    --campaign evals/results/local-eval --dataset synthea --dataset um \
+    --model qwen3.8-27b-local --effort high --server-hourly-usd 1.861 --workers 2
+.venv/bin/python -m sql_agent.evaluate_summary evals/results/local-eval \
+    --also evals/results/final-eval --out evals/results/final-compare
 # From the repository root, with the documents environment (requirements-eval.txt):
 .venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/final-eval
 ```
@@ -420,6 +427,7 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `SQL_AGENT_AS_OF_DATE` | `latest` | Anchor for Synthea's "last N months": `latest`, `today` or `YYYY-MM-DD`. UM's is always its latest date, 2024-03-31. |
 | `SQL_AGENT_REFUSAL_FALLBACK` | `true` | Retry a declined request on a fallback model in the same call. |
 | `SQL_AGENT_PROMPT_CACHING` | `false` | Mark the instructions, tools and earlier messages for the API's five-minute prompt cache. Off until the evaluation has measured what it saves. |
+| `SQL_AGENT_LOCAL_MODEL_URL` | empty | A self-hosted model server (Ollama) speaking Anthropic's Messages format, such as `http://127.0.0.1:11435`. While set, the self-hosted models in `models.py` are offered in the picker. Empty: none are. See `Documents/local-models.md`. |
 | `SQL_AGENT_CORS_ORIGINS` | `http://localhost:4200` | Comma-separated browser origins allowed to call the service. |
 | `SQL_AGENT_SECURE_COOKIES` | `true` | Send the session cookie over HTTPS only. `false` is for plain HTTP on this machine. |
 | `SQL_AGENT_REGISTRATION` | `open` | Whether anyone may sign up, until an admin changes it. |
@@ -468,7 +476,8 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/evaluate.py` | Asks the agent the evaluation questions: one run, or a campaign of many with a budget. |
 | `sql_agent/evalset.py` | The question files, the gold SQL and the frozen expected values. |
 | `sql_agent/evalscore.py` | The scoring rules: values, behaviour, execution accuracy, citations. |
-| `sql_agent/evaluate_summary.py` | Every table of a campaign, built from its saved results. |
+| `sql_agent/evaluate_summary.py` | Every table of a campaign, built from its saved results, alone or beside other campaigns (`--also`, `--out`). |
+| `sql_agent/localserver.py` | What a self-hosted model server holds, read from the server before an evaluation run and recorded in it. |
 | `evals/make_figures.py` | Every figure of a campaign, drawn from its tables. Needs matplotlib. |
 | `sql_agent/check_security.py` | The attack catalogue and its runner. |
 | `evals/<dataset>/questions.yaml` | Each dataset's evaluation set: questions with gold SQL. `expected.json` beside it holds the values that SQL gives. |
