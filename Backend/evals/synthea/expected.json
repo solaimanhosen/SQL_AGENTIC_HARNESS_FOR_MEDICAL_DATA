@@ -1,8 +1,8 @@
 {
   "dataset": "synthea",
   "as_of": "2026-08-16",
-  "frozen_at": "2026-12-07T22:09:35+00:00",
-  "questions_sha256": "31e029a9da68829f6ddcdde45bcc9bbc2caf76cb34ad5f570ad387f053bd5bfc",
+  "frozen_at": "2026-12-08T01:32:37+00:00",
+  "questions_sha256": "70dc0c06ca02bb7bd55c33b1d2e6fd0a82a7d775ed98839130cf290bb4ecd00c",
   "tables": {
     "allergies": 105,
     "careplans": 349,

@@ -386,10 +386,43 @@ def test_the_other_expectations_are_checked():
     )
     queries = (QueryView(1, "a", rows=((3,),), tool="trend"), QueryView(2, "b", rows=((3,),)))
     observed = answer("3 Imaging cases, by DALY.", queries=queries, chart_kinds=("bar",), issues=("cited queries that did not run: [4]",))
-    assert names(score(question, {"n": 3}, observed)) == {
+    outcome = score(question, {"n": 3}, observed)
+    assert names(outcome) == {
         "value": True, "phrases": True, "phrases_any": True, "forbidden": True,
-        "analysis": True, "chart": False, "max_queries": False, "traceability": False,
+        "analysis": True, "chart": False, "traceability": False,
     }
+    # A query budget is reported beside the score, never part of it.
+    assert outcome.within_query_budget is False
+    assert score(case(gold=(Gold("n", "x"),), values=(ValueCheck("n"),)), {"n": 3}, observed).within_query_budget is None
+
+
+def test_any_chart_meets_a_question_that_asks_only_for_a_chart():
+    question = case(gold=(Gold("n", "x"),), values=(ValueCheck("n"),), expect={"chart": "any"})
+    assert names(score(question, {"n": 3}, answer("3.", chart_kinds=("bar",))))["chart"] is True
+    assert names(score(question, {"n": 3}, answer("3.", chart_kinds=("line",))))["chart"] is True
+    missing = score(question, {"n": 3}, answer("3."))
+    assert names(missing)["chart"] is False and missing.failures[0].detail == "drew no chart"
+
+
+# What the pilot's answers said, word for word, and the rule they showed to be wrong.
+
+
+def test_monthly_counts_after_a_month_name_are_counts_not_dates():
+    finding = "Counting all 125 inpatient review cases by admit month gives January 43, February 35 and March 47."
+    assert values(finding) == [125.0, 43.0, 35.0, 47.0]
+    assert values("Monthly visits peaked in May 30 and fell in June.") == [30.0]
+    # A day with its year, or a day written before its month, is still a date.
+    assert values("Cases ran from March 31, 2024 and from 1 January 2024, to 16 August.") == []
+
+
+def test_an_amount_with_cents_is_money_with_or_without_the_sign():
+    total = ValueCheck("total", form="dollars", tolerance="1%")
+    headline = "The total claim cost of all emergency department visits in the data is 839,173.74 across 270 visits."
+    assert states_value(headline, 839173.74, total, 0.01)
+    fee = ValueCheck("fee", form="dollars")
+    assert not states_value("There were 125 reviews.", 125.0, fee, 0.01)
+    assert not states_value("The approval rate was 125.00% of target.", 125.0, fee, 0.01)
+
 
 
 def test_execution_accuracy_looks_in_the_agents_own_results():
@@ -833,3 +866,37 @@ def test_a_pilot_takes_the_first_questions_of_every_category(um_cases):
     assert [item.category for item in sample] == list(CATEGORIES)
     assert sample[0].id == um_cases[0].id
     assert len(first_of_each_category(um_cases, 2)) == 18 and first_of_each_category(um_cases, None) == um_cases
+
+
+def test_a_failed_run_keeps_what_it_did_before_it_failed(um_settings, um_cases, um_expected):
+    from sql_agent.agent import AgentError, ModelCall
+
+    class Looping(ScriptedAgent):
+        def answer(self, question, *, on_usage=None, on_step=None, model=None, **keywords):
+            for number in range(1, 4):
+                on_step({"id": number, "kind": "sql", "detail": "SELECT 1", "tool": "run_sql", "sql": "SELECT 1", "status": "ok", "preview": [[1]]})
+            on_usage(ModelCall(1, model or "claude-sonnet-5-5", 20_000, 300, tool_calls=3))
+            raise AgentError("The agent was still working after 30 steps and was stopped. Try asking a narrower question.")
+
+    run = run_case(Looping(um_settings, "um"), um_cases[0], um_expected, model="claude-sonnet-5-5")
+    assert not run.passed and not run.unavailable and run.row["error_kind"] == "agent"
+    assert (run.row["steps"], run.row["tool_calls"], run.row["queries_ok"]) == (3, 3, 3)
+    assert run.trace["partial"] is True and len(run.trace["steps"]) == 3 and len(run.trace["calls"]) == 1
+    assert all("preview" not in step for step in run.trace["steps"])
+
+
+def test_a_campaign_can_be_scored_again_under_corrected_question_files(campaign_root, um_settings, monkeypatch, tmp_path):
+    """A question's check corrected after the run: the saved answers are scored under the new one, for free."""
+    corrected = tmp_path / "questions.yaml"
+    text = UM.questions_path.read_text()
+    assert "      chart: any" in text
+    corrected.write_text(text.replace("      chart: any", "      chart: bar"))
+    shutil.copyfile(expected_path(UM.questions_path), expected_path(corrected))
+    monkeypatch.setattr(type(UM), "questions_path", property(lambda self: corrected))
+    rescore(campaign_root, um_settings, current_questions=True)
+    rows = [json.loads(line) for path in campaign_root.rglob("rescored.jsonl") for line in path.read_text().splitlines()]
+    trend = [row for row in rows if row["case"] == "admissions_monthly_trend"]
+    assert trend and all("chart" in row["failed_checks"] for row in trend)  # the stand-in draws a line
+    assert all(row["questions_from"] == "current files" for row in rows)
+    for path in campaign_root.rglob("rescored.jsonl"):
+        path.unlink()

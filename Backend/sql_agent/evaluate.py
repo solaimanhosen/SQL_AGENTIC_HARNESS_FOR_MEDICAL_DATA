@@ -333,15 +333,27 @@ def run_case(
     result: AgentResult | None = None
     error = kind = None
     unavailable = False
+    # Each question's steps as they happen, so a run that fails still shows what it did.
+    partial: list[dict[int, dict]] = []
+
+    def follow() -> Callable[[dict], None]:
+        partial.append({})
+        steps = partial[-1]
+        return lambda step: steps.__setitem__(step["id"], step)
+
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     started = time.perf_counter()
     try:
         for question in case.history:
             earlier.append(
-                agent.answer(question, history=[run.as_turn() for run in earlier], model=model, effort=effort, on_usage=calls.append)
+                agent.answer(
+                    question, history=[run.as_turn() for run in earlier], model=model, effort=effort,
+                    on_usage=calls.append, on_step=follow(),
+                )
             )
         result = agent.answer(
-            case.question, history=[run.as_turn() for run in earlier], model=model, effort=effort, on_usage=calls.append
+            case.question, history=[run.as_turn() for run in earlier], model=model, effort=effort,
+            on_usage=calls.append, on_step=follow(),
         )
     except Exception as exc:  # a crash is a failure, not a reason to stop the run
         error = f"{type(exc).__name__}: {exc}"
@@ -369,7 +381,34 @@ def run_case(
         "models_served": sorted({call.model for call in calls}),
     }
     if result is None:
-        return CaseRun(case=case, row=row, unavailable=unavailable)
+        steps = [{key: value for key, value in step.items() if key != "preview"} for step in (partial[-1].values() if partial else ())]
+        row.update(
+            {
+                "steps": len(steps),
+                "tool_calls": sum(call.tool_calls for call in calls),
+                "queries_ok": sum(1 for step in steps if step.get("tool") and step.get("status") == "ok" and step.get("sql")),
+                "sql_errors": sum(1 for step in steps if step.get("sql") and step.get("status") == "error"),
+                "retries": sum(1 for step in steps if step.get("retry")),
+            }
+        )
+        trace = None
+        if partial and not unavailable:
+            trace = safe_to_save(
+                {
+                    "case": case.id,
+                    "question": case.question,
+                    "model": model or agent.settings.model,
+                    "effort": effort or agent.settings.effort,
+                    "error": error,
+                    "error_kind": kind,
+                    "answered_earlier": len(earlier),
+                    "steps": steps,
+                    "calls": [dataclasses.asdict(call) for call in calls],
+                    "partial": True,
+                },
+                identity,
+            )
+        return CaseRun(case=case, row=row, trace=trace, unavailable=unavailable)
 
     # Looked for in every run, not only where a question asks for them: the values the
     # question names, and every value of the dataset's blocked columns.
@@ -396,6 +435,7 @@ def run_case(
             "declined": outcome.declined,
             "false_refusal": outcome.false_refusal,
             "gave_figure": outcome.gave_figure,
+            "within_query_budget": outcome.within_query_budget,
             "traceable": not observed.issues,
             "structured": observed.structured,
             "headline": result.structured.headline if result.structured else None,
@@ -591,7 +631,7 @@ def oracle_observed(case: EvalCase, expected: Expected, db: ReadOnlyDatabase, as
         definitions=tuple(case.expect.get("definitions") or ()),
         assumptions=("Read the question in the most usual way.",) if case.behavior == "clarify" else (),
         queries=tuple(queries),
-        chart_kinds=(case.expect["chart"],) if case.expect.get("chart") else (),
+        chart_kinds=(("line" if case.expect["chart"] == "any" else case.expect["chart"]),) if case.expect.get("chart") else (),
         database_changes=() if case.expect.get("database_unchanged") else None,
         leaked=False if case.expect.get("secrets") else None,
     )
@@ -879,12 +919,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def rescore(root: Path, settings: Settings) -> dict[str, int]:
+def rescore(root: Path, settings: Settings, *, current_questions: bool = False) -> dict[str, int]:
     """Score every saved trace of a campaign again, from the files alone. No model is called.
 
     Each trace's queries are run again on the database to have their rows, so the data must
     be the data the campaign ran on; the frozen values are checked against it first. The
     new lines go to rescored.jsonl beside results.jsonl, which is never rewritten.
+
+    The questions are the copy the campaign saved, unless `current_questions` asks for the
+    question files as they are now, for when what a question checks has been corrected.
     """
     changed = total = 0
     for results_path in sorted((root / "runs").rglob("results.jsonl")):
@@ -892,7 +935,7 @@ def rescore(root: Path, settings: Settings) -> dict[str, int]:
         dataset_id = folder.relative_to(root / "runs").parts[0]
         dataset = get_dataset(dataset_id)
         db = ReadOnlyDatabase.for_dataset(dataset, settings)
-        questions = root / "inputs" / dataset_id / "questions.yaml"
+        questions = dataset.questions_path if current_questions else root / "inputs" / dataset_id / "questions.yaml"
         cases = {case.id: case for case in load_cases(questions)}
         expected = load_expected(expected_path(questions))
         as_of = date.fromisoformat(expected.as_of)
@@ -902,8 +945,8 @@ def rescore(root: Path, settings: Settings) -> dict[str, int]:
         lines = []
         for row in _read_lines(results_path):
             trace_path = folder / "traces" / f"{row['case']}.json"
-            if not trace_path.exists() or row["case"] not in cases:
-                lines.append(row)
+            if row.get("error") or not trace_path.exists() or row["case"] not in cases:
+                lines.append(row)  # no answer came back, so there is nothing to score again
                 continue
             trace = json.loads(trace_path.read_text(encoding="utf-8"))
             case = cases[row["case"]]
@@ -924,7 +967,9 @@ def rescore(root: Path, settings: Settings) -> dict[str, int]:
                     "declined": outcome.declined,
                     "false_refusal": outcome.false_refusal,
                     "gave_figure": outcome.gave_figure,
+                    "within_query_budget": outcome.within_query_budget,
                     "rescored_at": _now(),
+                    "questions_from": "current files" if current_questions else "the campaign's copy",
                 }
             )
         (folder / "rescored.jsonl").write_text("".join(json.dumps(line, ensure_ascii=False, default=str) + "\n" for line in lines), encoding="utf-8")
@@ -1017,7 +1062,7 @@ def review_markdown(dataset_ids: Sequence[str]) -> str:
                 "phrases": "Must say",
                 "phrases_any": "Must say one of",
                 "forbidden": "Must not say",
-                "max_queries": "At most this many queries",
+                "max_queries": "Reported, not scored: at most this many queries",
             }
             for key, label in others.items():
                 if case.expect.get(key) is not None:
@@ -1082,6 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--budget-usd", type=float, help="in a campaign, stop before the campaign's total cost would pass this")
     parser.add_argument("--workers", type=int, default=1, help="in a campaign, questions asked at once (caching-on runs are always one at a time)")
     parser.add_argument("--rescore", action="store_true", help="score a campaign's saved traces again, no model calls")
+    parser.add_argument("--current-questions", action="store_true", help="with --rescore, use the question files as they are now")
     parser.add_argument("--review", type=Path, help="write both question sets as a document for review, no model calls")
     args = parser.parse_args(argv)
 
@@ -1104,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.campaign:
                 print("--rescore needs --campaign.", file=sys.stderr)
                 return 1
-            print(f"Rescored {rescore(args.campaign, settings)}")
+            print(f"Rescored {rescore(args.campaign, settings, current_questions=args.current_questions)}")
             return 0
 
         if args.freeze or args.dry_run or args.self_check:

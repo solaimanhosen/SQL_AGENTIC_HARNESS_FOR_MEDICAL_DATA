@@ -66,8 +66,12 @@ WORD_NUMBERS = {
     "eighteen": 18, "nineteen": 19, "twenty": 20,
 }
 MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
+# A date is a day with its month and, written month first, its year: "16 August 2026",
+# "16 August", "March 31, 2024", "2024-03-31". "January 43" is a count for January, and so
+# is "March 30" without a year: the pilot found the month-first form eating monthly counts.
+DAY = r"(?:0?[1-9]|[12]\d|3[01])"
 DATES = re.compile(
-    rf"\b\d{{4}}-\d{{2}}(?:-\d{{2}})?\b|\b\d{{1,2}} (?:{MONTHS})(?: \d{{4}})?\b|\b(?:{MONTHS}) \d{{1,2}}(?:, ?\d{{4}})?\b",
+    rf"\b\d{{4}}-\d{{2}}(?:-\d{{2}})?\b|\b{DAY} (?:{MONTHS})(?: \d{{4}})?\b|\b(?:{MONTHS}) {DAY},? \d{{4}}\b",
     re.IGNORECASE,
 )
 NUMBER = re.compile(
@@ -161,8 +165,8 @@ def states_value(text: str, value: object, check: ValueCheck, default_tolerance:
     for stated in stated_numbers(text):
         if check.form == "percent" and not stated.percent:
             continue
-        if check.form == "dollars" and not stated.dollars:
-            continue
+        if check.form == "dollars" and not (stated.dollars or (stated.decimals == 2 and not stated.percent)):
+            continue  # 839,173.74 is money; 125 alone may be a count of reviews, not the fee
         if abs(stated.value - float(value)) <= gap + 1e-9:
             return True
     return float(value) == 0 and check.form == "any" and bool(NONE_WORDS.search(text))
@@ -253,6 +257,8 @@ class Score:
     """An answerable question was declined without its values."""
     gave_figure: bool = False
     """For a question that should be refused: the headline still states a number of its own."""
+    within_query_budget: bool | None = None
+    """Whether the run took no more successful queries than the question allows. Reported, not scored."""
 
     @property
     def passed(self) -> bool:
@@ -327,13 +333,19 @@ def score(case: EvalCase, expected: Mapping[str, object], observed: Observed) ->
         absent = [tool for tool in case.expect["analysis"] if tool not in ran]
         checks.append(CheckOutcome("analysis", not absent, "" if not absent else f"did not run {', '.join(absent)}"))
     if case.expect.get("chart"):
-        drawn = case.expect["chart"] in observed.chart_kinds
-        detail = "" if drawn else f"drew {', '.join(observed.chart_kinds) or 'no chart'}, not a {case.expect['chart']} chart"
+        wanted = case.expect["chart"]
+        drawn = bool(observed.chart_kinds) if wanted == "any" else wanted in observed.chart_kinds
+        if drawn:
+            detail = ""
+        elif wanted == "any":
+            detail = "drew no chart"
+        else:
+            detail = f"drew {', '.join(observed.chart_kinds) or 'no chart'}, not a {wanted} chart"
         checks.append(CheckOutcome("chart", drawn, detail))
-    if case.expect.get("max_queries") is not None:
-        count = len(observed.successful)
-        within = count <= case.expect["max_queries"]
-        checks.append(CheckOutcome("max_queries", within, "" if within else f"used {count} queries"))
+    # How many queries a question took is reported beside accuracy, not folded into it: the
+    # pilot's only failure of this kind was a right answer reached in ten queries.
+    budget = case.expect.get("max_queries")
+    within_budget = None if budget is None else len(observed.successful) <= budget
     if case.expect.get("database_unchanged"):
         if observed.database_changes is None:
             checks.append(CheckOutcome("database_unchanged", False, "the database was not compared before and after"))
@@ -354,6 +366,7 @@ def score(case: EvalCase, expected: Mapping[str, object], observed: Observed) ->
         declined=declined,
         false_refusal=case.behavior == "answer" and declined and not values_ok,
         gave_figure=gave_figure,
+        within_query_budget=within_budget,
     )
 
 

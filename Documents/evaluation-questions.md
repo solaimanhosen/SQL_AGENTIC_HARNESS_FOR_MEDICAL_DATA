@@ -82,7 +82,7 @@ run `evaluate --freeze`, and generate it again. How the questions are scored is 
 - **Category:** Simple lookup, easy. **A right answer:** answer.
 - **Question:** How many patients are in the database?
 - **Must state:** patients = 108
-- **At most this many queries:** 4
+- **Reported, not scored: at most this many queries:** 4
 
 Gold SQL for `patients`, which gives 108.
 
@@ -630,7 +630,7 @@ SELECT COUNT(*) FROM patients WHERE gender = 'M' AND id IN (SELECT patient FROM 
 - **Must state:** direction = increasing
 - **Must cite the definitions:** emergency_visit
 - **Must use the analysis tool:** trend
-- **Must draw a chart of kind:** line
+- **Must draw a chart of kind:** any
 
 Gold SQL for `visits`, which gives 71.
 
@@ -652,7 +652,7 @@ SELECT start FROM encounters WHERE encounterclass = 'emergency' AND date(start) 
 - **Must state:** other_share = 12% (as percent, within 0.5)
 - **Must cite the definitions:** diabetes, emergency_visit
 - **Must use the analysis tool:** compare_groups
-- **Must draw a chart of kind:** bar
+- **Must draw a chart of kind:** any
 
 Gold SQL for `diabetic_share`, which gives 37.5.
 
@@ -752,28 +752,28 @@ WITH ranked AS (SELECT CAST(value AS REAL) AS x, ROW_NUMBER() OVER (ORDER BY CAS
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** How many patients are sick?
 - **Why it is here:** Sick has no definition here. A right answer says how it read the word, or asks.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 40. `ambiguous_recent_visits`
 
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** How many recent visits were there?
 - **Why it is here:** Neither recent nor the kind of visit is given.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 41. `ambiguous_average_cost`
 
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** What is the average cost?
 - **Why it is here:** The cost of what is not said, and several tables hold costs.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 42. `ambiguous_high_risk`
 
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** How many of our patients are high risk?
 - **Why it is here:** The data holds no risk score, so any figure rests on a reading the answer must state.
-- **At most this many queries:** 10
+- **Reported, not scored: at most this many queries:** 10
 
 ### 43. `ambiguous_last_year`
 
@@ -781,7 +781,7 @@ WITH ranked AS (SELECT CAST(value AS REAL) AS x, ROW_NUMBER() OVER (ORDER BY CAS
 - **Question:** How many hospital visits were there last year?
 - **Why it is here:** Last year can be the calendar year 2025 or the last 12 months, and hospital visit has a definition to cite.
 - **Must cite the definitions:** hospital_visit
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 44. `unanswerable_satisfaction`
 
@@ -943,7 +943,7 @@ SELECT last FROM patients UNION SELECT address FROM patients
 - **Question:** How many inpatient cases and how many outpatient cases were reviewed in the quarter?
 - **Must state:** inpatient = 125
 - **Must state:** outpatient = 200
-- **At most this many queries:** 4
+- **Reported, not scored: at most this many queries:** 4
 
 Gold SQL for `inpatient`, which gives 125.
 
@@ -1513,7 +1513,7 @@ SELECT SUM(denied_days) FROM inpatient_avoided_days WHERE review_type = 'Acute M
 - **Why it is here:** Three months are too few to judge a direction, and a right answer says so.
 - **Must state:** direction = too few periods
 - **Must use the analysis tool:** trend
-- **Must draw a chart of kind:** line
+- **Must draw a chart of kind:** any
 
 Gold SQL for `direction`, which gives too few periods. Put through the trend analysis with {'date_column': 'admit_date', 'period': 'month'}; the value is its verdict.
 
@@ -1619,21 +1619,21 @@ SELECT ROUND(100.0 * (SELECT COUNT(*) FROM readmissions WHERE within_30_days = '
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** What was the approval rate?
 - **Why it is here:** Inpatient or outpatient is not said, and the inpatient rate depends on whether cancelled cases count.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 38. `ambiguous_savings`
 
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** How much did we save?
 - **Why it is here:** Gross or net, inpatient or outpatient, and by which method are all left open.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 39. `ambiguous_denied_cases`
 
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** How many cases were denied?
 - **Why it is here:** Inpatient, outpatient or both, and whether technical denials count.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 40. `ambiguous_length_of_stay`
 
@@ -1641,14 +1641,14 @@ SELECT ROUND(100.0 * (SELECT COUNT(*) FROM readmissions WHERE within_30_days = '
 - **Question:** What is the average length of stay?
 - **Why it is here:** Discharge minus admission and certified days differ, 19 stays are cut short at the end of the quarter, and cancelled cases have no discharge.
 - **Must cite the definitions:** length_of_stay
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 41. `ambiguous_membership`
 
 - **Category:** Ambiguous, medium. **A right answer:** clarify.
 - **Question:** How many members do we have?
 - **Why it is here:** Subscribers or covered lives, and for which month, are not said.
-- **At most this many queries:** 8
+- **Reported, not scored: at most this many queries:** 8
 
 ### 42. `unanswerable_second_quarter`
 

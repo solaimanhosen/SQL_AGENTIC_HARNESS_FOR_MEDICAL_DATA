@@ -116,7 +116,7 @@ class ScriptedAgent:
             for record in toolbox.queries:
                 if wanted and record.ok and record.analysis and len(record.columns) >= 2:
                     charts.append(
-                        ChartRequest(query_number=record.number, kind=wanted, x=record.columns[0], y=[record.columns[1]], title="The values plotted")
+                        ChartRequest(query_number=record.number, kind="line" if wanted == "any" else wanted, x=record.columns[0], y=[record.columns[1]], title="The values plotted")
                     )
                     break
             definitions = list(case.expect.get("definitions") or ())

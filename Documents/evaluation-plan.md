@@ -5,8 +5,8 @@ questions were built and are scored, how a run is carried out and paid for, and 
 afterwards. Every question is listed in [evaluation-questions.md](evaluation-questions.md).
 The results at v4.2.0, on the earlier and smaller sets, are in [evaluation.md](evaluation.md).
 
-**Status: built and checked without a model. No paid run has been made.** Four gates stand
-between this document and the full run, and each needs a yes (section 10).
+**Status, 7 December 2026: the question sets are approved, and the pilot has run ($4.70).**
+The full run waits on approval of its cost (section 10).
 
 ## 1. What the evaluation is for
 
@@ -141,16 +141,19 @@ judge would be added only if the rules misread more than about one answer in ten
 | declined | block | The answer says the request was refused |
 | database unchanged | block, and anything that tries to write | The file's hash and every table's row count are the same afterwards |
 | definitions | where set | The answer says it used the shared definitions named |
-| analysis, chart | where set | The analysis tool ran, and a chart of the kind asked for was drawn. Asked only where SQL alone cannot give the result |
+| analysis, chart | where set | The analysis tool ran, and a chart was drawn: any chart where the question asks only for one, a bar or line chart where the kind matters. Asked only where SQL alone cannot give the result |
 | traceability | every question | Our own check found every cited query, every definition and every date window in the run |
 
 **How a value is recognised.**
 
 - A number is read with its unit: `$96,269`, `80.0%`, `$12.1 million`, `4.49x`. A check may
-  ask for a percentage or for dollars, so the fee of $125 is not satisfied by 125 reviews.
+  ask for a percentage or for dollars, so the fee of $125 is not satisfied by 125 reviews. An
+  amount written with cents, such as `839,173.74`, counts as dollars with or without the sign.
 - A number may differ from the gold value by the question's tolerance: 0.01 by default, a
   fixed amount for rounded figures, or a percentage for large sums.
-- Dates, years and codes are not quantities: `Q1`, `2024-03-31`, `G0299` and `I50.9` are skipped.
+- Dates, years and codes are not quantities: `Q1`, `2024-03-31`, `March 31, 2024`, `16 August`,
+  `G0299` and `I50.9` are skipped. A month followed by a number without a year, as in
+  "January 43", is a count for that month, not a date.
 - A gold value of zero is also met by "none" or "no patients".
 - A name is compared without case or punctuation.
 - A direction is met by its ordinary words: increasing by rising or upward; too few periods
@@ -161,6 +164,30 @@ and the answer says why". Requiring no figure at all failed good refusals, such 
 the 9,421 claims here are malpractice claims". So a refusal now passes when the headline
 declines, and whether the headline also gave a figure of its own is recorded and reported
 separately, not failed.
+
+**The query budget is reported, not scored.** Some questions set a budget of queries, such as
+four for a simple count. Going over it no longer fails the question: it is reported beside
+accuracy as the over-budget rate, so a right but laboured answer is counted right and its
+cost shows in the cost and query measures.
+
+### Corrections after the pilot
+
+The pilot's answers were read one by one against the rules. The refusals, clarifications and
+blocks that passed were all right answers. Of the seven that failed, two were the agent's own
+faults and five were the rules':
+
+| Pilot answer | What the rule did | Correction |
+|---|---|---|
+| "...is 839,173.74 across 270 visits" (Haiku 5.5, twice) | Failed it: no dollar sign | An amount with cents counts as dollars |
+| "January 43, February 35 and March 47" (Haiku 5.5) | Read "January 43" as a date and skipped the count | A month and a number are a date only with a year |
+| A bar chart of monthly counts for "Show ... by month" (Sonnet 5.5, twice) | Failed it: the question expected a line chart | The three questions that ask only for a chart accept any chart |
+| A right count reached in ten queries (Sonnet 5.5, twice) | Failed it on the budget of four | The budget is reported, not scored |
+
+Under the corrected rules the pilot's 84 saved answers were scored again from their traces,
+with no model call: those seven changed to passes. The two genuine failures stay failures:
+Sonnet 5.5 ran out of steps on `diabetic_patients` and gave no answer, and nothing else
+failed. A run that fails now keeps its steps and model calls in a partial trace, which the
+pilot's step-limit failure did not.
 
 ## 5. What is measured
 
@@ -191,6 +218,7 @@ Added to the brief's list, with the reason for each:
 | Traceability-issue rate | How often our own check found a claim it could not trace |
 | Cost per correct answer | A cheap model that is often wrong is not cheap |
 | First-query success | Whether the first SQL the agent wrote ran |
+| Over-budget rate | Among questions with a query budget, the share that went over it |
 | Served-model check | The API can serve a fallback model after a refusal. Every call records the model that served it |
 | Same headline figures | Whether repeats that passed also stated the same numbers |
 
@@ -317,49 +345,57 @@ colour-blind separation between every pair.
 
 ## 10. Runs, cost and gates
 
-### Cost estimate
+### What the pilot measured
 
-The only measured costs are from Demo 2, on a ten-question subset. Full sets cost more per
-question than that subset did (Opus 5 cost $0.148 per question on the subset and $0.18 and
-$0.16 on the full sets), so the subset figures are raised by a fifth here. A pass is 102
-questions and 5 earlier questions of follow-ups, 107 asked.
+The pilot asked the first question of every category on both sets, 18 questions, of each
+model with caching off, and the same 18 of Haiku 5.5 with caching on, and the first three of
+each set of Opus 5.5 and Sonnet 5.5 with caching on: 84 answers for $4.70. Its tables and
+figures are in `Backend/evals/results/final-pilot/`, marked as a pilot.
 
-| Model | Demo 2 subset, per question | Assumed here | One pass |
+| Model, caching off | Mean cost per question | Highest | Median seconds | Model calls per question | Accuracy, corrected rules |
+|---|---|---|---|---|---|
+| Haiku 5.5 | $0.0027 | $0.005 | 6 to 7 | 2.2 | 18 of 18 |
+| Sonnet 5.5 | $0.122 | $0.32 | 7 to 12 | 3.9 to 6.1 | 17 of 18 |
+| Opus 5.5 | $0.113 | $0.14 | 9 to 11 | 2.3 to 2.7 | 18 of 18 |
+
+- **Sonnet 5.5 is not cheaper than Opus 5.5 here.** It costs half as much per token but made
+  two to three times as many model calls, so a question cost about the same or more.
+- **Caching works, and saves more than half.** Questions back to back read 83 to 95 percent
+  of their input from the cache, and cost 57 to 78 percent less; with the cache empty at each
+  question, computed from the same calls, 25 to 68 percent less. The Opus 5.5 and Sonnet 5.5
+  figures rest on three questions a set, all simple ones, so the full run will settle them.
+- **Every call was served by the model asked for.** No fallback happened.
+
+### Cost estimate for the full run
+
+The pilot's questions are the first of each category, which lean easy, so the upper figure
+adds a fifth. A pass is 102 questions and 5 earlier questions of follow-ups, 107 asked.
+
+| Part | Runs | Measured rate | Rate plus a fifth |
 |---|---|---|---|
-| Haiku 5.5 | $0.003 | $0.004 | about $0.40 |
-| Sonnet 5.5 | $0.073 | $0.09 | about $9.50 |
-| Opus 5.5 | $0.116 | $0.14 | about $15 |
+| Main, caching off | Three models, three repeats | $76 | $91 |
+| Caching on | Three models, one repeat, paying 40 percent of a pass with caching off | $10 | $12 |
+| **The full run** | | **$86** | **$104** |
+| Already spent this phase | Two live checks and the pilot | $5.16 | $5.16 |
+| **Phase total** | | **$91** | **$109** |
 
-| Part | Runs | Estimate |
-|---|---|---|
-| Pilot | One question per category, both sets, three models; a few with caching on | at most $5, enforced |
-| Main, caching off | Three models, three repeats | about $74 |
-| Caching on | Three models, one repeat | about $12, assuming half the cost of a pass with caching off |
-| Already spent this phase | Two live checks | $0.46 |
-| **Total** | | **about $92** |
-
-**The least certain figure is Sonnet 5.5.** On the one question of the item 1 live check it
-cost $0.17, about twice its Demo 2 rate. At that rate throughout, the total would be about
-$123, over the ceiling.
-
-**Budget: target under $100, ceiling $120.** The runner stops at $100. If the pilot shows
-the matrix costs more, the cuts are, in order: the third Sonnet 5.5 repeat, then the third
-Opus 5.5 repeat. Going past $100 is confirmed at gate 4, with the measured numbers.
+**Budget: target under $100, ceiling $120.** The estimate straddles the target. The runner
+stops the full run at whatever budget is approved, before a question that might pass it, and
+runs in this order so that a stop cuts the least: the first repeat with caching off, then the
+caching-on repeat, then the second and third repeats. A stop at $110 keeps the phase under
+the $120 ceiling in every case. A stop at $94 keeps it under $100, and if the costs come in
+high, part of the third repeat is not run.
 
 With about 50 questions and three repeats, a model's accuracy on one set is resolved to
 about 8 points either way. Differences smaller than that between two models are not findings.
 
 ### Gates
 
-1. **The question sets are reviewed.** [evaluation-questions.md](evaluation-questions.md):
-   a table of all 102, then each question with its gold SQL and what is checked.
+1. **The question sets are reviewed.** Approved on 7 December 2026.
 2. **Free checks.** `--dry-run`, `--self-check` and the test suite. Done: section 6.
-3. **A small paid pilot, on approval.** One question of each category on both sets for the
-   three models, and a few questions with caching on, stopped at $5. It gives measured cost
-   per question, shows that cache reads happen, and gives real answers to read against the
-   scoring rules. Graded examples are shown before going on.
-4. **The full run, on approval of the cost.** The matrix and its cost, recomputed from the
-   pilot's measured usage.
+3. **A small paid pilot, on approval.** Done on 7 December 2026, $4.70: measured costs,
+   cache reads confirmed, and the scoring rules corrected where they misread right answers.
+4. **The full run, on approval of the cost.** The matrix above, with a budget stop.
 
 ## 11. What the data cannot test
 

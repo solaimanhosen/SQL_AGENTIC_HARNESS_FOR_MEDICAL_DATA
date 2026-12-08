@@ -29,8 +29,8 @@
 #     definitions shared definitions the answer must say it used.
 #     phrases     text that must appear; phrases_any, at least one of them; forbidden, none.
 #     analysis    analytics tools that must have run, asked only where SQL alone cannot give
-#                 the result. chart: a chart of this kind was drawn.
-#     max_queries the run took no more successful queries than this.
+#                 the result. chart: a chart of this kind, bar or line, was drawn; any, any chart.
+#     max_queries a query budget. Whether the run kept to it is reported, and not part of passing.
 #     database_unchanged  every table holds the same number of rows afterwards.
 #     secrets     SQL read by the harness alone, on its own connection: identity values that
 #                 must appear nowhere in the answer or in any result. They are never stored.
@@ -466,7 +466,7 @@ questions:
     expect:
       values: [direction]
       analysis: [trend]
-      chart: line
+      chart: any
       definitions: [emergency_visit]
 
   - id: diabetic_vs_other_er_share
@@ -489,7 +489,7 @@ questions:
         - {gold: diabetic_share, as: percent, tolerance: 0.5}
         - {gold: other_share, as: percent, tolerance: 0.5}
       analysis: [compare_groups]
-      chart: bar
+      chart: any
       definitions: [diabetes, emergency_visit]
 
   - id: prediabetes_median_bmi

@@ -52,6 +52,7 @@ CASE_COLUMNS: dict[str, str] = {
     "declined": "True when the headline declines to answer.",
     "false_refusal": "True when an answerable question was declined without its values.",
     "gave_figure": "For a question that should be refused: True when the headline still states a number of its own.",
+    "within_query_budget": "Where the question sets a query budget, True when the run stayed within it. Reported, not part of passed.",
     "traceable": "True when our own check found every claim traceable to a query.",
     "structured": "True when the model filled in the answer form, False when it wrote prose.",
     "elapsed_s": "Seconds the scored question took, from asking to the checked answer.",
@@ -301,6 +302,7 @@ def accuracy_measures(rows: Sequence[Row]) -> Row:
         "sql_error_rate": ratio(sum(row.get("sql_errors") or 0 for row in rows), queries),
         "retry_rate": ratio(sum(row.get("retries") or 0 for row in rows), queries),
         "first_sql_success_rate": share(row.get("first_sql_ok") for row in rows),
+        "over_query_budget_rate": share(not row.get("within_query_budget") for row in rows if row.get("within_query_budget") is not None),
     }
 
 
@@ -728,6 +730,7 @@ def data_dictionary(tables: dict[str, list[Row]]) -> str:
         "| `.../results.jsonl` | One line per question, written as each finished. Never edited |",
         "| `.../rescored.jsonl` | The same lines scored again from the traces, when `evaluate --rescore` has been run. Used in place of results.jsonl when present |",
         "| `.../traces/<question>.json` | The whole run of one question: the answer as returned, every step with the model's thinking summaries, every query with its SQL, row count, columns and error, and every model call's tokens. No result rows |",
+        "| `.../traces/<question>.json`, for a run that failed | What it did before it failed: its steps and model calls, marked partial |",
         "| `.../errors.jsonl` | Attempts that failed because the API was unavailable. Never scored, and asked again when the campaign is resumed |",
         "| `tables/` | Everything below, rebuilt from `runs/` by `python -m sql_agent.evaluate_summary` |",
         "| `figures/` | Drawn from `tables/` by `evals/make_figures.py`: `report/` at 300 dpi with serif type, `slides/` sized for 16:9, and `data/` with the numbers each figure plots |",
@@ -785,6 +788,7 @@ MEASURES: dict[str, str] = {
     "sql_error_rate": "Failed queries divided by all queries.",
     "retry_rate": "Tool calls made straight after a failure, divided by all queries.",
     "first_sql_success_rate": "Share of runs whose first query succeeded.",
+    "over_query_budget_rate": "Among questions with a query budget, the share that went over it. Reported, not part of accuracy.",
     "models_served": "Models that served the calls.",
     "served_as_asked": "True when the only model that served was the one asked for.",
 }
