@@ -77,15 +77,29 @@ def test_cached_input_is_priced_apart_from_the_rest():
     option = find_model("claude-opus-5")
     # Of 10,000 input tokens, 6,000 were written to the cache at 1.25 times the input price.
     assert option.cost(10_000, 0, cache_write_tokens=6_000) == pytest.approx((4_000 * 5 + 6_000 * 5 * 1.25) / 1e6)
-    # A model with a cache-read price charges reads at it; without one, at the full input price.
-    priced = type(option)(id="x", label="X", description="", input_price=4.0, output_price=20.0, cache_read_price=0.2)
-    assert priced.cost(10_000, 100, cache_read_tokens=8_000) == pytest.approx((2_000 * 4 + 8_000 * 0.2 + 100 * 20) / 1e6)
-    assert option.cost(10_000, 0, cache_read_tokens=8_000) == pytest.approx(10_000 * 5 / 1e6)
+    # A read is charged at the model's cache-read price: $0.50 per million on Opus 5.
+    assert option.cost(10_000, 100, cache_read_tokens=8_000) == pytest.approx((2_000 * 5 + 8_000 * 0.5 + 100 * 25) / 1e6)
+    # A model whose cache-read price is not known charges reads at the full input price.
+    unpriced = type(option)(id="x", label="X", description="", input_price=4.0, output_price=20.0)
+    assert unpriced.cost(10_000, 0, cache_read_tokens=8_000) == pytest.approx(10_000 * 4 / 1e6)
+
+
+def test_every_model_on_offer_has_a_cache_read_price_below_its_input_price():
+    from sql_agent.models import CATALOG
+
+    for option in CATALOG:
+        assert option.cache_read_price is not None, option.id
+        assert 0 < option.cache_read_price <= option.input_price / 10, option.id
+    # 0.05 times the input price on Opus 5.5 and Sonnet 5.5, 0.1 times on Haiku 5.5.
+    assert find_model("claude-opus-5-5").cache_read_price == pytest.approx(0.20)
+    assert find_model("claude-sonnet-5-5").cache_read_price == pytest.approx(0.10)
+    assert find_model("claude-haiku-5-5").cache_read_price == pytest.approx(0.01)
 
 
 def test_caching_never_makes_the_cached_part_larger_than_the_input():
     option = find_model("claude-opus-5")
-    assert option.cost(1_000, 0, cache_read_tokens=5_000, cache_write_tokens=5_000) == pytest.approx(1_000 * 5 / 1e6)
+    # More cached tokens are claimed than were sent: only 1,000 can have been read.
+    assert option.cost(1_000, 0, cache_read_tokens=5_000, cache_write_tokens=5_000) == pytest.approx(1_000 * 0.5 / 1e6)
 
 
 def test_every_model_on_offer_has_a_price():

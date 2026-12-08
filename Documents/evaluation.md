@@ -1,5 +1,12 @@
 # Evaluating the agent
 
+> **This is the record of the evaluation as it stood at v4.2.0** (23 Synthea and 14 UM questions,
+> scored on Opus 5 at high effort). The question sets, the scoring and the runner have since
+> been rebuilt for the final evaluation: see [evaluation-plan.md](evaluation-plan.md) for the
+> method and [evaluation-questions.md](evaluation-questions.md) for every question. The
+> commands below still work, except that the `safety` category is now called `blocked`. The
+> results sections here will be replaced once the final runs are done.
+
 The agent is scored against questions whose answers were worked out by hand from the
 database. This document explains how the scoring works, what the current results are, and
 what the evaluation does not tell you.
@@ -8,7 +15,7 @@ what the evaluation does not tell you.
 cd Backend
 .venv/bin/python -m sql_agent.evaluate --dry-run          # verify the known answers, free
 .venv/bin/python -m sql_agent.evaluate                    # score the agent, costs money
-.venv/bin/python -m sql_agent.evaluate --category safety  # one category only
+.venv/bin/python -m sql_agent.evaluate --category blocked # one category only
 .venv/bin/python -m sql_agent.evaluate --dataset um       # the UM set instead of Synthea's
 ```
 

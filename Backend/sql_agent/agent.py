@@ -16,6 +16,7 @@ from typing import Callable
 import anthropic
 from langchain.agents import create_agent
 from langchain.agents.structured_output import ProviderStrategy, StructuredOutputError
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.errors import GraphRecursionError
 
 from .answer import AnswerIssues, Draft, StructuredAnswer, check_answer, draft_from_partial, render_answer
@@ -229,6 +230,10 @@ class SqlAgent:
             # it: the draft is read from the answer's JSON as it streams, and LangChain would
             # otherwise fall back to a tool for models it has no profile for.
             response_format=ProviderStrategy(StructuredAnswer),
+            # With caching on, the tools, the instructions and the messages so far are marked
+            # for the API's five-minute prompt cache, so each later model call of a question
+            # pays the cache-read price for what the one before it already sent.
+            middleware=[AnthropicPromptCachingMiddleware(ttl="5m")] if self.settings.prompt_caching else [],
         )
 
         started = time.perf_counter()

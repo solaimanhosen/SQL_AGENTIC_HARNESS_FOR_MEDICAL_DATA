@@ -165,7 +165,7 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="evaluation_dry_run",
         label="Evaluation, dry run",
-        description="The golden SQL of every evaluation question for the dataset, run against the data. No model calls.",
+        description="The gold SQL of every evaluation question for the dataset, run again and compared with the frozen expected values. No model calls.",
         cost="Free",
         command=_python_on_dataset("-m", "sql_agent.evaluate", "--dry-run"),
         timeout_seconds=120,
@@ -195,8 +195,8 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="evaluation_live",
         label="Evaluation, live",
-        description="All of the dataset's evaluation questions asked of the agent and scored. Takes several minutes.",
-        cost="Paid: about $4 to $5 on Opus 5 at high effort, much less on Haiku 5.5",
+        description="All of the dataset's evaluation questions, about 50, asked of the agent once and scored. Takes 15 to 20 minutes.",
+        cost="Paid: an estimated $8 to $10 a set on Opus 5 at high effort, not yet measured on the current sets; much less on Haiku 5.5",
         command=lambda choices, _scratch: [
             sys.executable,
             "-m",

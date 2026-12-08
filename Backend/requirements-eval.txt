@@ -1,0 +1,8 @@
+# Only for drawing the evaluation figures (evals/make_figures.py). The agent, the service and
+# the evaluation itself need none of this, and nothing in sql_agent/ imports it.
+#
+# On this project's machine the documents environment already has it:
+#   .venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/<campaign>
+# Anywhere else:
+#   python3 -m venv .venv-figures && .venv-figures/bin/pip install -r Backend/requirements-eval.txt
+matplotlib>=3.8,<4

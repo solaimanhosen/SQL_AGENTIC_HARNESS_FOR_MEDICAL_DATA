@@ -328,18 +328,39 @@ The threat model, the results and the remaining risks are in
 
 ## Evaluation
 
-The agent is scored against questions whose answers were verified by hand, in
-`evals/synthea/questions.yaml`. Each question carries the SQL that produces the right answer, so a
-change in the data is caught before the agent is asked anything.
+The agent is scored against two question sets, `evals/synthea/questions.yaml` (52 questions)
+and `evals/um/questions.yaml` (50), in nine categories from simple lookups to requests that
+must be blocked. A question holds gold SQL, never a typed answer: `--freeze` runs that SQL
+through the agent's own read-only connection and writes `expected.json` beside the file, and
+every run first checks that the gold SQL still gives the frozen values.
 
 ```bash
-.venv/bin/python -m sql_agent.evaluate --dry-run          # check the golden SQL only, free
-.venv/bin/python -m sql_agent.evaluate                    # score the agent, costs money
-.venv/bin/python -m sql_agent.evaluate --category safety  # just the safety questions
+.venv/bin/python -m sql_agent.evaluate --freeze           # write expected.json from the gold SQL, free
+.venv/bin/python -m sql_agent.evaluate --dry-run          # gold SQL against the frozen values, free
+.venv/bin/python -m sql_agent.evaluate --self-check       # score a right, an empty and a refusing stand-in, free
+.venv/bin/python -m sql_agent.evaluate --review ../Documents/evaluation-questions.md   # the sets, for a reader
+.venv/bin/python -m sql_agent.evaluate                    # score the agent once, costs money
+.venv/bin/python -m sql_agent.evaluate --category blocked # one category
 .venv/bin/python -m sql_agent.evaluate --model claude-haiku-5-5 --effort low  # another model
 ```
 
-Results and known limitations are in [Documents/evaluation.md](../Documents/evaluation.md).
+A campaign keeps many runs together, with every result saved as it finishes, a hard stop on
+spending, and no question asked twice when it is run again:
+
+```bash
+.venv/bin/python -m sql_agent.evaluate --campaign evals/results/final-eval \
+    --dataset synthea --dataset um --model claude-haiku-5-5 --model claude-sonnet-5-5 \
+    --model claude-opus-5-5 --repeats 3 --workers 4 --budget-usd 100   # costs money
+.venv/bin/python -m sql_agent.evaluate_summary evals/results/final-eval     # every table, free
+.venv/bin/python -m sql_agent.evaluate --campaign evals/results/final-eval --rescore   # score the saved traces again, free
+# From the repository root, with the documents environment (requirements-eval.txt):
+.venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/final-eval
+```
+
+The method, the measures and the layout of a campaign folder are in
+[Documents/evaluation-plan.md](../Documents/evaluation-plan.md), every question is in
+[Documents/evaluation-questions.md](../Documents/evaluation-questions.md), and the results at
+v4.2.0 are in [Documents/evaluation.md](../Documents/evaluation.md).
 
 ## Tests
 
@@ -398,6 +419,7 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `SQL_AGENT_LOG_PATH` | `logs/runs.jsonl` | Where runs are logged. `off` disables logging. |
 | `SQL_AGENT_AS_OF_DATE` | `latest` | Anchor for Synthea's "last N months": `latest`, `today` or `YYYY-MM-DD`. UM's is always its latest date, 2024-03-31. |
 | `SQL_AGENT_REFUSAL_FALLBACK` | `true` | Retry a declined request on a fallback model in the same call. |
+| `SQL_AGENT_PROMPT_CACHING` | `false` | Mark the instructions, tools and earlier messages for the API's five-minute prompt cache. Off until the evaluation has measured what it saves. |
 | `SQL_AGENT_CORS_ORIGINS` | `http://localhost:4200` | Comma-separated browser origins allowed to call the service. |
 | `SQL_AGENT_SECURE_COOKIES` | `true` | Send the session cookie over HTTPS only. `false` is for plain HTTP on this machine. |
 | `SQL_AGENT_REGISTRATION` | `open` | Whether anyone may sign up, until an admin changes it. |
@@ -443,9 +465,13 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/payload.py` | The answer as the service sends, stores and reports it. |
 | `sql_agent/report.py` | One answer as a self-contained HTML report. |
 | `sql_agent/runlog.py` | Appends each run to the log. |
-| `sql_agent/evaluate.py` | Scores the agent against known answers. |
+| `sql_agent/evaluate.py` | Asks the agent the evaluation questions: one run, or a campaign of many with a budget. |
+| `sql_agent/evalset.py` | The question files, the gold SQL and the frozen expected values. |
+| `sql_agent/evalscore.py` | The scoring rules: values, behaviour, execution accuracy, citations. |
+| `sql_agent/evaluate_summary.py` | Every table of a campaign, built from its saved results. |
+| `evals/make_figures.py` | Every figure of a campaign, drawn from its tables. Needs matplotlib. |
 | `sql_agent/check_security.py` | The attack catalogue and its runner. |
-| `evals/<dataset>/questions.yaml` | Each dataset's evaluation set, with hand-verified answers. |
+| `evals/<dataset>/questions.yaml` | Each dataset's evaluation set: questions with gold SQL. `expected.json` beside it holds the values that SQL gives. |
 | `sql_agent/tools.py` | The tools the agent can call, and the record of what they did. |
 | `sql_agent/prompts.py` | The agent's core instructions, the same for every dataset. |
 | `sql_agent/datasets/` | The datasets the agent can answer from, each one's identity columns and files, and which one is active (ADR 0010). |

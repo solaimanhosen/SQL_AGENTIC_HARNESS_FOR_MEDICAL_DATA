@@ -101,6 +101,9 @@ class Settings:
     """The UM dataset's database, built by python -m sql_agent.load_data --dataset um."""
     um_source_dir: Path = BACKEND_DIR / DEFAULT_UM_SOURCE_DIR
     """Folder holding the UM files that the loader reads."""
+    prompt_caching: bool = False
+    """Whether the instructions, tools and earlier messages are sent with cache markers, so the
+    API charges less for the part of each model call it has seen before. Off until measured."""
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -146,6 +149,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             1,
             1_000_000,
         ),
+        prompt_caching=_parse_bool("SQL_AGENT_PROMPT_CACHING", env.get("SQL_AGENT_PROMPT_CACHING", "false")),
         user_daily_token_budget=_parse_int(
             "SQL_AGENT_USER_DAILY_TOKEN_BUDGET",
             env.get("SQL_AGENT_USER_DAILY_TOKEN_BUDGET", str(DEFAULT_USER_DAILY_TOKEN_BUDGET)),

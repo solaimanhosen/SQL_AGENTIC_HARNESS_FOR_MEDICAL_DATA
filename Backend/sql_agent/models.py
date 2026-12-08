@@ -8,6 +8,12 @@ repeats that check against whatever the API says today.
 Prices are USD per million tokens, from the Anthropic pricing page on the same day, at the
 base rate (no batch). This is the one price table: every cost the service shows, stores or
 holds a person to is worked out here, by `ModelOption.cost` and `call_cost`.
+
+Cache-read prices were added on 7 December 2026 from the prompt caching page of the API
+documentation: a read costs 0.1 times the input price, except 0.05 times on Opus 5.5 and
+Sonnet 5.5 and 0.025 times on Fable 5.1. A write to the five-minute cache costs 1.25 times
+the input price on every model. Haiku 5.5's prices are for prompts up to 100,000 tokens,
+which every prompt here is.
 """
 
 from __future__ import annotations
@@ -38,9 +44,9 @@ class ModelOption:
     refusal_fallback: bool = True
     """Whether the API accepts the server-side refusal fallback for this model."""
     cache_read_price: float | None = None
-    """USD per million input tokens read from the prompt cache. None until it has been taken
-    from the pricing page; such tokens are then charged at the full input price, which can
-    only overstate. Prompt caching is off, so today there are none."""
+    """USD per million input tokens read from the prompt cache. None for a model whose price
+    has not been looked up; such tokens are then charged at the full input price, which can
+    only overstate. There are none unless SQL_AGENT_PROMPT_CACHING is on."""
 
     def cost(
         self, input_tokens: int, output_tokens: int, *, cache_read_tokens: int = 0, cache_write_tokens: int = 0
@@ -70,6 +76,7 @@ CATALOG: tuple[ModelOption, ...] = (
         description="The default. Careful and thorough; the model the evaluation was run on.",
         input_price=5.0,
         output_price=25.0,
+        cache_read_price=0.50,
         evaluated="23 of 23 at high effort, 20 October 2026",
     ),
     ModelOption(
@@ -78,6 +85,7 @@ CATALOG: tuple[ModelOption, ...] = (
         description="The newest Opus, a little cheaper than Opus 5.",
         input_price=4.0,
         output_price=20.0,
+        cache_read_price=0.20,
     ),
     ModelOption(
         id="claude-sonnet-5-5",
@@ -85,6 +93,7 @@ CATALOG: tuple[ModelOption, ...] = (
         description="Faster and less than half the price of Opus.",
         input_price=2.0,
         output_price=10.0,
+        cache_read_price=0.10,
     ),
     ModelOption(
         id="claude-sonnet-5",
@@ -92,6 +101,7 @@ CATALOG: tuple[ModelOption, ...] = (
         description="The previous Sonnet, at the same price as Sonnet 5.5.",
         input_price=2.0,
         output_price=10.0,
+        cache_read_price=0.20,
     ),
     ModelOption(
         id="claude-haiku-5-5",
@@ -99,6 +109,7 @@ CATALOG: tuple[ModelOption, ...] = (
         description="The fastest and cheapest. Best for simple counts and lookups.",
         input_price=0.10,
         output_price=0.50,
+        cache_read_price=0.01,
     ),
     ModelOption(
         id="claude-fable-5-1",
@@ -106,6 +117,7 @@ CATALOG: tuple[ModelOption, ...] = (
         description="The most capable, and the slowest and most expensive. Admins only.",
         input_price=10.0,
         output_price=50.0,
+        cache_read_price=0.25,
         admin_only=True,
     ),
 )
