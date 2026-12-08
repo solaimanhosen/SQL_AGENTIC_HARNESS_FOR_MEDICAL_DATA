@@ -200,7 +200,7 @@ models: 204 answers on code `d973959`. How they plug in is in `Documents/local-m
 | UM, 50 questions | 96.0% | 80.0% | 96.0% | 98.7% | 99.3% |
 | Repeats | 1 | 1 | 3 | 3 | 3 |
 | Cost per question, Synthea / UM | $0 | $0 | $0.0030 / $0.0031 | $0.107 / $0.099 | $0.114 / $0.123 |
-| Median seconds, Synthea / UM | 31 / 31 | 13 / 12 | 7.1 / 7.5 | 9.4 / 9.1 | 9.1 / 9.7 |
+| Median seconds, Synthea / UM | 31.4 / 30.8 | 13.5 / 11.7 | 7.1 / 7.5 | 9.4 / 9.1 | 9.1 / 9.7 |
 
 - **Cost.** A self-hosted model has no per-token price, and the server would be the client's
   own, so a question is counted at $0 (decided 8 December 2026). The rented GPU's price,
@@ -227,7 +227,7 @@ models: 204 answers on code `d973959`. How they plug in is in `Documents/local-m
 - Every failure of both models was read on 8 December 2026; none was a scoring misread.
 
 A backup run of GLM-4.7-Flash at 4-bit on an M1 Pro (one question at a time) scored 71.2% on
-Synthea and 74.0% on UM, at a median of 42 and 51 seconds a question. Within one repeat it
+Synthea and 74.0% on UM, at a median of 41.9 and 50.9 seconds a question. Within one repeat it
 cannot be told apart from the 8-bit run.
 
 The combined tables and figures are in `Backend/evals/results/final-compare/` (not committed),

@@ -55,9 +55,9 @@ repeat, the same agent, runner and rule-based scoring as the Claude models, serv
 
 | Model | Where | Synthea | UM | Median seconds a question, Synthea / UM |
 |---|---|---|---|---|
-| **Qwen3.8 27B**, 8-bit (`q8_0`) | One NVIDIA L40S, 48 GB (AWS g6e.2xlarge), 2 questions at once | **96.2%** (50) | **96.0%** (48) | 31 / 31 |
-| **GLM-4.7-Flash**, 8-bit (`q8_0`) | The same GPU | 61.5% (32) | 80.0% (40) | 13 / 12 |
-| GLM-4.7-Flash, 4-bit (`q4_K_M`) | This M1 Pro, 1 question at a time | 71.2% (37) | 74.0% (37) | 42 / 51 |
+| **Qwen3.8 27B**, 8-bit (`q8_0`) | One NVIDIA L40S, 48 GB (AWS g6e.2xlarge), 2 questions at once | **96.2%** (50) | **96.0%** (48) | 31.4 / 30.8 |
+| **GLM-4.7-Flash**, 8-bit (`q8_0`) | The same GPU | 61.5% (32) | 80.0% (40) | 13.5 / 11.7 |
+| GLM-4.7-Flash, 4-bit (`q4_K_M`) | This M1 Pro, 1 question at a time | 71.2% (37) | 74.0% (37) | 41.9 / 50.9 |
 | *Haiku 5.5 / Sonnet 5.5 / Opus 5.5, three repeats* | *Anthropic's API* | *92.9 / 97.4 / 100%* | *96.0 / 98.7 / 99.3%* | *7 to 10* |
 
 - **Qwen3.8 27B is the one to use:** level with Haiku 5.5 and Sonnet 5.5 within what one repeat
@@ -128,10 +128,10 @@ scaled from the measurements, not measured.
 
 Later calls of the same question reuse the prompt already processed: measured on the Mac on
 8 December 2026, each later call read only 9 to 63 new tokens. The 4-bit GLM-4.7-Flash answered
-at a median of 42 to 51 seconds a question, so a full pass of 102 questions takes well over
+at a median of 41.9 to 50.9 seconds a question, so a full pass of 102 questions takes well over
 an hour, against 7 to 10 minutes a set on the Claude API.
 
-On one L40S the same work takes 12 to 31 seconds a question at the median (table above);
+On one L40S the same work takes 11.7 to 31.4 seconds a question at the median (table above);
 Nicholas measured 12.7 seconds on an RTX 5090.
 
 Two settings matter on the Mac:
