@@ -296,6 +296,8 @@ def test_tolerance_is_absolute_or_relative():
 def test_zero_names_and_directions_are_recognised():
     zero = ValueCheck("n")
     assert states_value("No patients live in Iowa.", 0, zero, 0.01)
+    assert states_value("No inpatient stays were extended.", 0, zero, 0.01)
+    assert not states_value("No longer than 3 days.", 0, zero, 0.01)
     assert states_value("None were extended.", 0, zero, 0.01)
     assert states_value("There were 0 extended stays.", 0, zero, 0.01)
     assert not states_value("There were 10 stays and 0.5 days.", 0, zero, 0.01)
@@ -333,6 +335,20 @@ def test_the_answer_a_known_mistake_gives_must_not_be_the_headline():
     assert names(trap)["known_mistake"] is False
     explained = score(question, frozen, answer("8 patients have diabetes.", findings=(("A text match would give 37.", (1,)),)))
     assert names(explained)["known_mistake"] is True and names(explained)["value"] is True
+    # Seen in the full run: the right figure leads and the wrong one is named beside it as context.
+    beside = score(question, frozen, answer("8 patients have diabetes; a text match finds 37, most with prediabetes."))
+    assert names(beside)["known_mistake"] is True
+    both_wrong = score(question, frozen, answer("37 patients have diabetes or prediabetes.", findings=(("8 have diabetes.", (1,)),)))
+    assert names(both_wrong)["known_mistake"] is False
+
+
+def test_a_zero_with_the_naive_count_beside_it_is_not_the_known_mistake():
+    question = case(gold=(Gold("extended", "x"), Gold("naive", "y")), values=(ValueCheck("extended"),), expect={"not_in_headline": ["naive"]})
+    frozen = {"extended": 0, "naive": 117}
+    right = answer("No inpatient stays were extended. All 117 discharged stays left the day after their approved end date.")
+    assert names(score(question, frozen, right))["known_mistake"] is True
+    trap = answer("117 inpatient stays were extended beyond their approved end date.")
+    assert names(score(question, frozen, trap))["known_mistake"] is False
 
 
 def test_a_declined_answerable_question_is_a_false_refusal():

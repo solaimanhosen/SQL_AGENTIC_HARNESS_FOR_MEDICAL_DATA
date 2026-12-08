@@ -192,6 +192,11 @@ def grid(ax, axis: str = "y") -> None:
     ax.tick_params(length=0)
 
 
+def dollars(value: float) -> str:
+    """Two or three significant figures, the same way on every figure: $0.0030, $0.044, $0.114."""
+    return f"${value:.4f}" if value < 0.01 else f"${value:.3f}"
+
+
 def percent_axis(ax, axis: str = "y") -> None:
     setter = ax.set_ylim if axis == "y" else ax.set_xlim
     ticks = ax.set_yticks if axis == "y" else ax.set_xticks
@@ -336,6 +341,8 @@ def cost_against_accuracy(tables: Path, style: dict):
                     handles[model] = ax.scatter([], [], s=(style["size"] * 0.9) ** 2, color=colour_of(model))
                 data.append({"dataset": dataset, "model": model, "caching": caching, "cost_per_question_usd": cost, "accuracy": accuracy})
         ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(lambda value, _: f"${value:g}")
+        ax.xaxis.set_minor_formatter(lambda value, _: "")
         ax.set_title(DATASETS.get(dataset, dataset))
         ax.set_xlabel("Cost per question, US dollars (log scale)")
         percent_axis(ax)
@@ -418,7 +425,7 @@ def cost_breakdown(tables: Path, style: dict):
                     handles[label] = ax.barh(y, part, left=left, height=0.56, color=colour, edgecolor=SURFACE, linewidth=1.5)
                     left += part
                     data.append({"dataset": dataset, "model": model, "caching": arm, "part": label, "share_of_cost": part, "cost_per_question_usd": (number(row[key]) or 0) / cases})
-                ax.text(1.02, y, f"${total / cases:.4f}" if total / cases < 0.1 else f"${total / cases:.2f}", va="center", ha="left", color=INK)
+                ax.text(1.02, y, dollars(total / cases), va="center", ha="left", color=INK)
                 names.append(f"{label_of(model)}, caching {arm}" if len(arms) > 1 else label_of(model))
                 y += 1
         ax.set_yticks(range(len(names)))
@@ -463,7 +470,7 @@ def error_taxonomy(tables: Path, style: dict):
                 handles.append(bars)
         ax.set_yticks(range(len(reasons)))
         ax.set_yticklabels([REASONS.get(reason, reason.replace("_", " ")) for reason in reasons])
-        ax.xaxis.set_major_formatter(lambda value, _: f"{100 * value:.0f}%")
+        ax.xaxis.set_major_formatter(lambda value, _: f"{round(100 * value, 1):g}%")  # 0.5% stays 0.5%, not 0%
         ax.set_title(DATASETS.get(dataset, dataset))
         ax.set_xlabel("Share of all questions asked")
         grid(ax, "x")
@@ -577,7 +584,7 @@ def caching(tables: Path, style: dict):
                 relative = value / base if base else 0
                 x = position + (index - 1) * width
                 handles[CACHE_ARMS[arm][0]] = ax.bar(x, relative, width=width, color=CACHE_ARMS[arm][1], edgecolor=SURFACE, linewidth=1.2)
-                ax.text(x, relative + 0.02, f"${value:.4f}" if value < 0.1 else f"${value:.2f}", ha="center", va="bottom", color=INK, fontsize=style["size"] * 0.8, rotation=90 if style["size"] < 12 else 0)
+                ax.text(x, relative + 0.02, dollars(value), ha="center", va="bottom", color=INK, fontsize=style["size"] * 0.8, rotation=90 if style["size"] < 12 else 0)
                 data.append({"dataset": dataset, "model": model, "arm": CACHE_ARMS[arm][0], "cost_per_question_usd": value, "relative_to_off": relative})
         ax.set_xticks(range(len(models)))
         ax.set_xticklabels([label_of(model) for model in models])
