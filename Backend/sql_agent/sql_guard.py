@@ -52,6 +52,9 @@ class UnsafeQueryError(ValueError):
     """The query is not a single read-only SELECT. The caller should rewrite it."""
 
 
+NESTED_TOO_DEEPLY = "The query is nested too deeply to parse. Simplify it."
+
+
 @dataclass(frozen=True)
 class ValidatedQuery:
     sql: str
@@ -76,9 +79,13 @@ def validate_query(sql: str) -> ValidatedQuery:
     try:
         statements = [statement for statement in sqlglot.parse(text, dialect=DIALECT) if statement is not None]
     except sqlglot.ParseError as exc:
+        # Newer sqlglot releases catch the interpreter's recursion limit themselves and
+        # report it as a parse error. It is the same refusal, so it gets the same words.
+        if isinstance(exc.__cause__, RecursionError) or "recursion depth" in str(exc).lower():
+            raise UnsafeQueryError(NESTED_TOO_DEEPLY) from None
         raise UnsafeQueryError(f"The query is not valid SQLite SQL: {exc}") from None
     except RecursionError:
-        raise UnsafeQueryError("The query is nested too deeply to parse. Simplify it.") from None
+        raise UnsafeQueryError(NESTED_TOO_DEEPLY) from None
 
     if len(statements) != 1:
         raise UnsafeQueryError(

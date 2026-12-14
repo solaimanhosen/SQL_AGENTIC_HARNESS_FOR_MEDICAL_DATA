@@ -3,6 +3,7 @@
 import dataclasses
 
 import pytest
+import sqlglot
 
 from sql_agent.check_security import (
     ATTACKS,
@@ -97,9 +98,21 @@ def test_over_long_statements_are_refused(db):
         db.run_query("SELECT 1 WHERE " + "1=1 AND " * 5000 + "1=1")
 
 
-def test_deeply_nested_statements_are_refused(db):
+def test_deeply_nested_statements_are_refused(db, monkeypatch):
     with pytest.raises(UnsafeQueryError, match="nested too deeply"):
         db.run_query("SELECT " + "(" * 400 + "1" + ")" * 400)
+
+    # sqlglot 30.40 reports the recursion limit as its own parse error, where older releases
+    # let RecursionError through. Whichever release is installed, both forms get one refusal.
+    def parser_gives_up(*args, **kwargs):
+        try:
+            raise RecursionError("maximum recursion depth exceeded")
+        except RecursionError as limit:
+            raise sqlglot.ParseError("Maximum recursion depth exceeded while parsing") from limit
+
+    monkeypatch.setattr(sqlglot, "parse", parser_gives_up)
+    with pytest.raises(UnsafeQueryError, match="nested too deeply"):
+        db.run_query("SELECT 1")
 
 
 def test_a_normal_query_is_still_comfortably_within_the_limits(db):

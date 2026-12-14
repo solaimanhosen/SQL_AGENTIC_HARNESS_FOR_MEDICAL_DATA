@@ -5,6 +5,16 @@ v1 is the backend, v2 adds the web interface, v3 adds analytics, charts and repo
 v4 adds the model picker, accounts, the admin console and a redesigned interface, and v5 is
 the final phase: the steps panel, usage limits, the rebuilt evaluation and self-hosted models.
 
+## v5.0.1 — 13 December 2026
+
+### Fixed
+
+- A statement nested too deeply to parse is refused in the same words on every sqlglot
+  release that `requirements.txt` allows. sqlglot 30.40 reports the recursion limit as its
+  own parse error, so the guard answered "not valid SQLite SQL" and one test failed on a
+  fresh install from `requirements.txt`. The statement was refused before and after; only
+  the message the model reads was different. `requirements.lock` was not affected.
+
 ## v5.0.0 — 13 December 2026
 
 The final phase of the project. An answer now shows each step that produced it, each person
