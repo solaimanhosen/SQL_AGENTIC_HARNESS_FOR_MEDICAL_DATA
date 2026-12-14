@@ -242,7 +242,7 @@ The evaluation calls the model and costs money. The other checks are free and ca
 | v4.0.0 | A redesigned interface with themes, a model and effort picker, accounts with Google sign-in, and an admin console |
 | v4.1.0 | Forgotten passwords reset by a link sent by email, and confirmed addresses |
 | v4.2.0 | A second dataset, Telligen's utilization management data, beside Synthea, with an admin's switch |
-| Not yet released | A steps panel with each step's input, result and reasoning; a switch for caveats and assumptions; usage recorded per model call, with a limit per person; the evaluation rebuilt as two full question sets with rule-based scoring; the five-model evaluation; self-hosted models; a deployment plan for AWS |
+| v5.0.0 | A steps panel with each step's input, result and reasoning; a switch for caveats and assumptions; usage recorded per model call, with a limit per person; the evaluation rebuilt as two full question sets with rule-based scoring; the five-model evaluation; self-hosted models; a deployment plan for AWS |
 
 For the final demonstration on 8 December 2026 the app ran from one AWS GPU server over
 HTTPS, with Qwen3.8 27B served on the same machine. That was a temporary setup; the
