@@ -103,3 +103,56 @@ def _refused_with(limits, *, already_spent):
     with pytest.raises(LimitExceeded) as caught:
         limits.reserve("c1", already_spent=already_spent)
     return caught.value.kind
+
+
+# A person's own limit. What they have spent is kept elsewhere; this ledger holds only what
+# their running questions are held to, and asks whether that still fits.
+
+
+def test_a_persons_running_questions_are_held_and_released_when_they_settle():
+    limits = _limits(max_concurrent_runs=5, daily_token_budget=10**6, conversation_token_budget=10**6)
+    seen = []
+    first = limits.reserve("c1", user_id="ann", hold_usd=0.15, check_user=lambda *held: seen.append(held))
+    second = limits.reserve("c2", user_id="ann", hold_usd=0.25, check_user=lambda *held: seen.append(held))
+    # Each check is given the hold with its own question already added.
+    assert seen == [(30_000, 0.15), (60_000, 0.4)]
+    assert limits.held_for("ann") == (60_000, 0.4)
+    assert limits.held_for("bo") == (0, 0.0)
+
+    limits.settle(first, 12_000)
+    assert limits.held_for("ann") == (30_000, pytest.approx(0.25))
+    limits.settle(second, None)  # a failed run: its hold goes too, since its calls are already recorded
+    assert limits.held_for("ann") == (0, 0.0)
+
+
+def test_a_question_refused_by_the_persons_limit_holds_nothing():
+    limits = _limits()
+
+    def refuse(held_tokens, held_usd):
+        raise LimitExceeded("user_budget", "You have used your limit.")
+
+    with pytest.raises(LimitExceeded) as caught:
+        limits.reserve("c1", user_id="ann", check_user=refuse)
+    assert caught.value.kind == "user_budget"
+    assert limits.held_for("ann") == (0, 0.0)
+    assert limits.usage()["running"] == 0 and limits.usage()["reserved_today"] == 0
+    limits.reserve("c1", user_id="ann")  # and the conversation was not charged for the attempt
+
+
+def test_the_service_limits_are_checked_before_the_persons_own():
+    limits = _limits(max_concurrent_runs=1)
+    limits.reserve("c1", user_id="ann")
+    asked = []
+    with pytest.raises(LimitExceeded) as caught:
+        limits.reserve("c2", user_id="ann", check_user=lambda *held: asked.append(held))
+    assert caught.value.kind == "too_many_runs" and asked == []
+
+
+def test_a_hold_outlives_midnight_until_its_question_settles():
+    clock = Clock()
+    limits = _limits(clock)
+    reservation = limits.reserve("c1", user_id="ann", hold_usd=0.1)
+    clock.day = date(2026, 9, 29)
+    assert limits.held_for("ann") == (30_000, 0.1)
+    limits.settle(reservation, 5_000)
+    assert limits.held_for("ann") == (0, 0.0)

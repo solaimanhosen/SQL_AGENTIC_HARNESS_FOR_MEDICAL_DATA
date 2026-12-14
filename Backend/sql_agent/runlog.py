@@ -52,6 +52,7 @@ def build_record(result: "AgentResult", *, conversation_id: str | None = None, u
         "elapsed_s": round(result.elapsed_s, 2),
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
+        "calls": [asdict(call) for call in result.calls],
     }
 
 

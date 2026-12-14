@@ -165,7 +165,7 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="evaluation_dry_run",
         label="Evaluation, dry run",
-        description="The golden SQL of every evaluation question for the dataset, run against the data. No model calls.",
+        description="The gold SQL of every evaluation question for the dataset, run again and compared with the frozen expected values. No model calls.",
         cost="Free",
         command=_python_on_dataset("-m", "sql_agent.evaluate", "--dry-run"),
         timeout_seconds=120,
@@ -195,8 +195,8 @@ JOBS: tuple[Job, ...] = (
     Job(
         id="evaluation_live",
         label="Evaluation, live",
-        description="All of the dataset's evaluation questions asked of the agent and scored. Takes several minutes.",
-        cost="Paid: about $4 to $5 on Opus 5 at high effort, much less on Haiku 5.5",
+        description="All of the dataset's evaluation questions, about 50, asked of the agent once and scored. Takes about 7 to 10 minutes.",
+        cost="Paid. Measured on 7 December 2026 at high effort: about $6 a set on Opus 5.5, $5 to $5.60 on Sonnet 5.5, $0.16 on Haiku 5.5. Opus 5 has not been run on these sets; at its prices, an estimated $7.50",
         command=lambda choices, _scratch: [
             sys.executable,
             "-m",

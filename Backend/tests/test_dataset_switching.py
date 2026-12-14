@@ -30,7 +30,7 @@ class DatasetAgent:
         self.as_of = resolve_as_of_date(settings, self.db, dataset)
         self.questions = []
 
-    def answer(self, question, *, history=(), on_event=None, on_draft=None, model=None, effort=None, should_stop=None):
+    def answer(self, question, *, history=(), on_step=None, on_draft=None, model=None, effort=None, should_stop=None, **_):
         self.questions.append((question, tuple(turn.question for turn in history)))
         return AgentResult(
             question=question,

@@ -1,11 +1,10 @@
 import { Component, computed, inject, input, signal, viewChild } from '@angular/core';
 
 import { AgentApi, ApiError } from '../api/agent-api';
-import { Answer, DefinitionStatus, Step } from '../api/types';
+import { Answer, DefinitionStatus } from '../api/types';
 import { Exporter, answerJson, fileStem } from './export';
 import { ChartView } from './chart-view';
 import { QueryList } from './query-list';
-import { StepLog } from './step-log';
 
 const STATUS_LABELS: Record<DefinitionStatus, string> = {
   confirmed: 'Confirmed',
@@ -23,13 +22,20 @@ const STATUS_LABELS: Record<DefinitionStatus, string> = {
  */
 @Component({
   selector: 'app-answer-view',
-  imports: [ChartView, QueryList, StepLog],
+  imports: [ChartView, QueryList],
   templateUrl: './answer-view.html',
   styleUrl: './answer-view.css',
 })
 export class AnswerView {
   readonly answer = input.required<Answer>();
-  readonly steps = input<Step[]>([]);
+  /**
+   * The person's "Show caveats & assumptions" setting. Off leaves the short answer: the
+   * headline, findings, charts and time window. The assumptions, the caveats, the definitions
+   * used and the SQL panel are left out, and a citation names its query without opening
+   * anything. Traceability warnings always show. The answer itself is not changed, so
+   * switching it on shows everything again, and the JSON download holds it all either way.
+   */
+  readonly showCaveats = input(true);
 
   private readonly queryList = viewChild(QueryList);
   private readonly exporter = inject(Exporter);

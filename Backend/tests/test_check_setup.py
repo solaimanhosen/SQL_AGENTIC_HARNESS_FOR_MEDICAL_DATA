@@ -115,3 +115,37 @@ def test_a_missing_database_warns_when_its_dataset_is_not_the_one_in_use(tmp_pat
     assert check_setup.check_database(settings, UM) is False
     out = capsys.readouterr().out
     assert "[WARN] Database, um" in out and "load_data --dataset um" in out
+
+
+def test_self_hosted_models_are_left_out_of_the_anthropic_model_list_check():
+    from sql_agent.models import CATALOG
+
+    listed = [_listed(option.id) for option in CATALOG if not option.self_hosted]
+    assert check_setup.catalog_problems(listed) == []
+
+
+def test_self_hosted_models_off_are_skipped_not_failed(capsys):
+    assert check_setup.check_local_models(load_settings({}), offline=False, ping=True)
+    assert "[SKIP] Self-hosted models: off" in capsys.readouterr().out
+
+
+def test_self_hosted_models_are_checked_on_their_server_without_an_anthropic_key(monkeypatch, capsys):
+    from sql_agent import localserver
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    asked = []
+
+    def server(url, model_id):
+        asked.append((url, model_id))
+        if model_id == "glm-4.7-flash-local":
+            raise localserver.LocalServerError("no model called glm-4.7-flash-local")
+        return {"server_version": "0.15.2", "parent_model": "qwen3.8:27b-q8_0", "parameter_size": "27.8B", "quantization": "Q8_0"}
+
+    monkeypatch.setattr(check_setup.localserver, "check", server)
+    settings = load_settings({"SQL_AGENT_LOCAL_MODEL_URL": "http://127.0.0.1:11435"})
+    assert not check_setup.check_local_models(settings, offline=False, ping=False)
+    out = capsys.readouterr().out
+    assert asked == [("http://127.0.0.1:11435", "qwen3.8-27b-local"), ("http://127.0.0.1:11435", "glm-4.7-flash-local")]
+    assert "[PASS] Self-hosted qwen3.8-27b-local: Ollama 0.15.2, qwen3.8:27b-q8_0, 27.8B Q8_0" in out
+    assert "[FAIL] Self-hosted glm-4.7-flash-local: no model called glm-4.7-flash-local" in out
+    assert check_setup.check_local_models(settings, offline=True, ping=True), "--offline contacts nothing"

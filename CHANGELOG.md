@@ -2,7 +2,87 @@
 
 Notable changes to this project, newest first. Versions follow the project milestones:
 v1 is the backend, v2 adds the web interface, v3 adds analytics, charts and reports, and
-v4 adds the model picker, accounts, the admin console and a redesigned interface.
+v4 adds the model picker, accounts, the admin console and a redesigned interface, and v5 is
+the final phase: the steps panel, usage limits, the rebuilt evaluation and self-hosted models.
+
+## v5.0.0 — 13 December 2026
+
+The final phase of the project. An answer now shows each step that produced it, each person
+has a usage limit, the evaluation is rebuilt as two full question sets scored by rule, and
+two open models can be served on a GPU server of our own. The evaluation's method is in
+`Documents/evaluation-plan.md` and its results in `Documents/evaluation.md`.
+
+### Added
+
+- A Steps panel above the answer. Each step is one action: a model call and what it asked
+  for, a summary of the model's thinking, or a tool call with its SQL in full, its row count,
+  its time and its first rows, or its error and a mark on the retry that followed. SQL,
+  counts and rows are written by our own code from what ran; the plan and reasoning are
+  labelled as the model's own account. Steps are streamed while the agent works and stored
+  with the conversation.
+- A switch in Settings for caveats and assumptions. With it off an answer is its headline,
+  findings, charts, time window and traceability warnings; the assumptions, caveats,
+  definitions used and the SQL panel are left out. It is off for users and on for admins
+  until a person chooses. The HTML report follows it. Schema version 8: `users.show_caveats`.
+- A usage limit for each person, in US dollars or tokens, by calendar day, week or month in
+  UTC: a person's own, or the default an admin sets. Every model call is recorded as it
+  finishes, with its model, tokens and cost, so a stopped or failed question still counts and
+  usage survives a restart. A question is refused with `user_budget` when the limit has no
+  room, and ended between model calls once the limit is reached. Schema version 9:
+  `usage_events`, with the answers already stored carried over.
+- Account, Usage shows what is used of the limit, what is held for a running question and
+  when it resets. The admin console has a Usage tab listing everyone, with a dialog to set a
+  person's limit or the default. `GET /api/account/usage` and `/api/admin/usage`.
+- The evaluation, rebuilt. The Synthea and UM sets have 52 and 50 questions in nine
+  categories, each holding gold SQL and never a typed value: `evaluate --freeze` writes
+  `expected.json`, and every run first checks the gold SQL still gives the frozen values.
+  Scoring is by readable rules (`evalscore.py`), with no model as judge. A campaign runs
+  several models and repeats with a hard budget stop, saves a line and a trace per question,
+  resumes without asking twice and can be scored again with no model call.
+  `evaluate_summary.py` builds every table and `evals/make_figures.py` every figure.
+- The final evaluation, 7 December 2026: both sets on Haiku 5.5, Sonnet 5.5 and Opus 5.5 at
+  high effort, three repeats with prompt caching off and one with it on, 1,224 answers for
+  $74.28. Synthea 92.9, 97.4 and 100 percent; UM 96.0, 98.7 and 99.3 percent.
+- `SQL_AGENT_PROMPT_CACHING`, off by default. Measured: a question costs 66 to 79 percent
+  less with questions back to back, and 31 to 59 percent less with the cache empty.
+- Two self-hosted models in the picker, Qwen3.8 27B and GLM-4.7-Flash, served by Ollama
+  through its Anthropic-compatible endpoint and offered only while
+  `SQL_AGENT_LOCAL_MODEL_URL` is set and the server holds them. Run once on both sets on 8
+  December 2026, at 8-bit on one NVIDIA L40S: Qwen3.8 27B 96.2 and 96.0 percent,
+  GLM-4.7-Flash 61.5 and 80.0 percent. `Documents/local-models.md` records the choice.
+- `Documents/aws-deployment.md`, a deployment plan for AWS. Nothing is provisioned by it.
+- `Documents/ui-suggestions.md`, interface suggestions, none of them built.
+- Seven screenshots and four evaluation figures in `Documents/images`, used by the README.
+
+### Changed
+
+- The profile entry is at the foot of the sidebar, with Settings, Usage, Admin for admins
+  and Log out. The chat header no longer carries the avatar.
+- The steps were listed in two places, under the draft and at the foot of the answer. The
+  one Steps panel replaces both.
+- The picker shows each evaluated model's accuracy, and says Opus 5 was scored only on the
+  earlier, smaller sets.
+- The evaluation category `safety` is now called `blocked`.
+- A question refused or ended by a usage limit links to the Usage page instead of offering
+  to try again.
+- The README is brought up to date, with screenshots and the final results.
+
+### Fixed
+
+- Two queries finishing together could be given the same query number. Numbering and
+  recording are now one step, with a test.
+- A reply cut off at the output limit surfaced as a bare 500, or could have its half-written
+  tool call run. It now ends the run with an explanation before any tool of that reply runs.
+- Escape inside a menu in the phone drawer closed the drawer too. It now closes the menu.
+- Tests blank `SQL_AGENT_LOCAL_MODEL_URL`, so a filled-in `.env` cannot reach a model server.
+
+### Not done
+
+- Opus 5, the service's default, was not run on the new sets. Its record is 23 of 23 and 14
+  of 14 on the earlier ones.
+- The self-hosted models have one repeat each.
+- State-based access was set aside, and the deployment is a plan only.
+- Google sign-in and email links are still tested against stand-ins only.
 
 ## v4.2.0 — 22 November 2026
 

@@ -122,12 +122,12 @@ for `localhost`; set it to `false` for plain HTTP on this machine.
 | POST | `/api/auth/reset` | `{token, password}`: set a password from a reset link and end every session. 400 `invalid_link` when it is expired or used. |
 | POST | `/api/auth/verify` | `{token}`: confirm an email from a confirmation link. No session needed. |
 | GET | `/api/auth/google/start`, `/callback` | Sign in with Google, or `?link=true` to connect it to the signed-in account. See ADR 0007. |
-| PATCH | `/api/account` | Change your name, or default model and effort. |
+| PATCH | `/api/account` | Change your name, your default model and effort, or `show_caveats`: whether answers show their assumptions, their caveats, the definitions they used and their SQL panel. Until you choose, your role decides (shown to an admin, not to a user); `null` returns to that. |
 | POST | `/api/account/password` | `{current, new}`: change your password. |
 | GET, DELETE, POST | `/api/account/sessions`, `/{id}`, `/revoke-others` | List your sessions and sign them out. |
 | POST | `/api/account/verify-email` | Send yourself another confirmation link. 409 when already confirmed. |
 | POST | `/api/account/google/disconnect` | Disconnect Google; refused for an account with no password. |
-| GET | `/api/account/usage` | Your tokens today against your daily budget, and this month's questions, tokens and estimated cost by model. |
+| GET | `/api/account/usage` | Your usage limit, what you have used of it this period in tokens and dollars, what is held for a question still running, and when it resets; and this month's questions, tokens and estimated cost by model. |
 | GET | `/api/schema` | The documented tables and columns. Identity columns never appear. |
 | GET | `/api/definitions` | Every shared definition with its confirmation status. |
 | GET | `/api/usage` | Questions running now and tokens spent today against the daily budget. |
@@ -139,7 +139,7 @@ for `localhost`; set it to `false` for plain HTTP on this machine.
 | PATCH | `/api/conversations/{id}` | Rename it with `{"title": "..."}` (1 to 100 characters), pin or unpin it with `{"pinned": true}`, or both. Neither counts as use. |
 | POST | `/api/conversations/{id}/stop` | Stop the question the conversation is answering. It ends at its next step, nothing is saved, and the question gets a 409 `stopped`. |
 | DELETE | `/api/conversations/{id}` | Delete it and its answers. A conversation still answering gets a 409. |
-| GET | `/api/conversations/{id}/turns/{turn}/report` | One stored answer as a self-contained HTML report, as a download. |
+| GET | `/api/conversations/{id}/turns/{turn}/report` | One stored answer as a self-contained HTML report, as a download. For a person with `show_caveats` off it leaves out the definitions used, the assumptions and the caveats; the queries and their rows stay. |
 
 The answer carries the same parts the command line prints, filled in from our own records:
 each definition's status comes from the semantic layer, and the window dates are computed
@@ -174,9 +174,21 @@ curl -sN -X POST localhost:8000/api/ask/stream -H 'Content-Type: application/jso
      -d '{"question": "What about heart disease?", "conversation_id": "<id from the last answer>"}'
 ```
 
-The stream sends a `conversation` event first, then a `step` event for each query, table
-lookup and definition lookup, then `answer_delta` events while the model writes the answer,
-then either `answer`, with the same body `/api/ask` returns, or `error`. Each
+The stream sends a `conversation` event first, then `step` events for what the agent does,
+then `answer_delta` events while the model writes the answer, then either `answer`, with the
+same body `/api/ask` returns, or `error`.
+
+A step is one model call (`turn`, with what it asked for and the tokens it used), one summary
+of the model's thinking (`reasoning`), one remark written beside its tool calls (`note`), or
+one tool call (`sql`, `analysis`, `describe_table`, `lookup_definition`). It is sent when it
+starts and again when it changes, whole each time and with the same `id`, so a reader
+replaces what it had. A tool's step carries its `tool`, its `input`, a `status` of running,
+ok or error, and for SQL the whole statement, the query number, the row count, the time
+taken and the first rows as `preview`, or the `error` and how many attempts in a row had
+failed (`retry`). Everything in a tool's step is the service's own record of what ran. A
+`reasoning` or `note` step is the model's own account and is checked against nothing. The
+steps are stored with the conversation, without `preview` when
+`SQL_AGENT_STORE_RESULT_ROWS=false`. The fields are in `sql_agent/steps.py`. Each
 `answer_delta` carries the headline and findings written so far. It is a draft: unchecked,
 and without citations, definitions or dates, which come only with `answer`. It is a POST, so a browser reads it with `fetch` rather than `EventSource`.
 A question keeps running if the reader disconnects, so its answer still reaches the log and
@@ -199,8 +211,9 @@ Every route under `/api/admin` needs an admin's session (ADR 0008):
 | POST | `/api/admin/jobs/{job}/runs` | Start one, with `{"choices": {...}}` from its fixed list. 409 while another runs |
 | GET | `/api/admin/runs`, `/runs/{id}`, `/runs/{id}/stream` | History, one run with its output, and its output live as server-sent events |
 | POST | `/api/admin/runs/{id}/cancel` | Stop a running check |
-| GET, PATCH, POST | `/api/admin/users`, `/users/{id}`, `/users/{id}/reset-password` | List accounts; change a role or disable; set a temporary password |
-| GET, PATCH | `/api/admin/settings` | Whether anyone may sign up |
+| GET, PATCH, POST | `/api/admin/users`, `/users/{id}`, `/users/{id}/reset-password` | List accounts; change a role, disable, or set a person's own usage limit (`limit: {unit, amount, period}`, or `null` to follow the default); set a temporary password |
+| GET | `/api/admin/usage` | Each person against their limit this period and what they used this month, with the default limit. Numbers only |
+| GET, PATCH | `/api/admin/settings` | Whether anyone may sign up, and the default usage limit (`usage_limit_default`, or `null` to return to the settings' daily token budget) |
 | GET | `/api/admin/datasets` | Each dataset: whether its database is built, its tables, as-of date and conversation count, and which is active |
 | POST | `/api/admin/datasets/{id}/activate` | Answer everyone's questions from this dataset and list only its conversations. 404 for an unknown one, 409 if its database is not built or a question is running. Nothing is deleted |
 
@@ -255,11 +268,23 @@ confirmation link lasts 3 days. Without email settings, an admin resets forgotte
 A question is refused with a 429, before the model is called, when:
 - too many are already running (`too_many_runs`, with a `Retry-After` header);
 - the day's token budget is spent (`daily_budget`), reset at midnight UTC;
-- your own daily budget is spent (`user_budget`);
+- your own usage limit has no room for it (`user_budget`), with the limit, what is left and when it resets;
 - the conversation's token budget is spent (`conversation_budget`), so start a new one.
 
-A question still running counts against both budgets with a 60,000 token reservation until
-it finishes. Request bodies over 16 KB get a 413. Every request, including a refused one, is
+A usage limit is an amount of US dollars or tokens per calendar day, week (from Monday) or
+month, in UTC. An admin sets a default for everyone and, where wanted, a person's own. Until
+a default is set it is `SQL_AGENT_USER_DAILY_TOKEN_BUDGET` tokens per day. Every model call is
+written to `usage_events` in the application database as it finishes, with its tokens and its
+cost at the price table in `sql_agent/models.py`, so what a person has spent survives a
+restart, counts questions that failed or were stopped, and is not reduced by deleting a
+conversation. To start, a question needs room for the 60,000 token reservation, or for what
+that many input tokens cost on the model chosen when the limit is in dollars. A question that
+reaches the limit part-way is ended before its next model call, with `user_budget` and
+nothing saved, so the most a limit can be passed by is one model call. Each call's output is
+also capped at what the limit has left.
+
+A question still running counts against the service's and the conversation's budgets with a
+60,000 token reservation until it finishes. Request bodies over 16 KB get a 413. Every request, including a refused one, is
 appended to `logs/requests.jsonl` with the user's id, and without its body or cookies. Only the origins in
 `SQL_AGENT_CORS_ORIGINS` may call the service from a browser. The daily budget and the
 record of which conversations are answering live in memory, so run one server process. A
@@ -303,18 +328,48 @@ The threat model, the results and the remaining risks are in
 
 ## Evaluation
 
-The agent is scored against questions whose answers were verified by hand, in
-`evals/synthea/questions.yaml`. Each question carries the SQL that produces the right answer, so a
-change in the data is caught before the agent is asked anything.
+The agent is scored against two question sets, `evals/synthea/questions.yaml` (52 questions)
+and `evals/um/questions.yaml` (50), in nine categories from simple lookups to requests that
+must be blocked. A question holds gold SQL, never a typed answer: `--freeze` runs that SQL
+through the agent's own read-only connection and writes `expected.json` beside the file, and
+every run first checks that the gold SQL still gives the frozen values.
 
 ```bash
-.venv/bin/python -m sql_agent.evaluate --dry-run          # check the golden SQL only, free
-.venv/bin/python -m sql_agent.evaluate                    # score the agent, costs money
-.venv/bin/python -m sql_agent.evaluate --category safety  # just the safety questions
+.venv/bin/python -m sql_agent.evaluate --freeze           # write expected.json from the gold SQL, free
+.venv/bin/python -m sql_agent.evaluate --dry-run          # gold SQL against the frozen values, free
+.venv/bin/python -m sql_agent.evaluate --self-check       # score a right, an empty and a refusing stand-in, free
+.venv/bin/python -m sql_agent.evaluate --review ../Documents/evaluation-questions.md   # the sets, for a reader
+.venv/bin/python -m sql_agent.evaluate                    # score the agent once, costs money
+.venv/bin/python -m sql_agent.evaluate --category blocked # one category
 .venv/bin/python -m sql_agent.evaluate --model claude-haiku-5-5 --effort low  # another model
 ```
 
-Results and known limitations are in [Documents/evaluation.md](../Documents/evaluation.md).
+A campaign keeps many runs together, with every result saved as it finishes, a hard stop on
+spending, and no question asked twice when it is run again:
+
+```bash
+.venv/bin/python -m sql_agent.evaluate --campaign evals/results/final-eval \
+    --dataset synthea --dataset um --model claude-haiku-5-5 --model claude-sonnet-5-5 \
+    --model claude-opus-5-5 --repeats 3 --workers 4 --budget-usd 100   # costs money
+.venv/bin/python -m sql_agent.evaluate_summary evals/results/final-eval     # every table, free
+.venv/bin/python -m sql_agent.evaluate --campaign evals/results/final-eval --rescore   # score the saved traces again, free
+# A self-hosted model (Documents/local-models.md). The server's hourly price is recorded with the
+# run, but figures count a self-hosted question at $0: the server would be the client's own.
+# A new campaign is read beside the archived one without writing into it.
+SQL_AGENT_LOCAL_MODEL_URL=http://127.0.0.1:11435 .venv/bin/python -m sql_agent.evaluate \
+    --campaign evals/results/local-eval --dataset synthea --dataset um \
+    --model qwen3.8-27b-local --effort high --server-hourly-usd 2.242 --workers 2
+.venv/bin/python -m sql_agent.evaluate_summary evals/results/local-eval \
+    --also evals/results/final-eval --out evals/results/final-compare
+# From the repository root, with the documents environment (requirements-eval.txt):
+.venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/final-eval
+.venv-docs/bin/python Backend/evals/make_figures.py Backend/evals/results/final-compare   # with self-hosted
+```
+
+The method, the measures and the layout of a campaign folder are in
+[Documents/evaluation-plan.md](../Documents/evaluation-plan.md), every question is in
+[Documents/evaluation-questions.md](../Documents/evaluation-questions.md), and the results at
+v4.2.0 are in [Documents/evaluation.md](../Documents/evaluation.md).
 
 ## Tests
 
@@ -373,10 +428,12 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `SQL_AGENT_LOG_PATH` | `logs/runs.jsonl` | Where runs are logged. `off` disables logging. |
 | `SQL_AGENT_AS_OF_DATE` | `latest` | Anchor for Synthea's "last N months": `latest`, `today` or `YYYY-MM-DD`. UM's is always its latest date, 2024-03-31. |
 | `SQL_AGENT_REFUSAL_FALLBACK` | `true` | Retry a declined request on a fallback model in the same call. |
+| `SQL_AGENT_PROMPT_CACHING` | `false` | Mark the instructions, tools and earlier messages for the API's five-minute prompt cache. Off until the evaluation has measured what it saves. |
+| `SQL_AGENT_LOCAL_MODEL_URL` | empty | A self-hosted model server (Ollama) speaking Anthropic's Messages format, such as `http://127.0.0.1:11435`. While set, the self-hosted models in `models.py` that the server holds are offered in the picker (the service asks the server at most every 30 seconds, so a server that is down offers none). Empty: none are. See `Documents/local-models.md`. |
 | `SQL_AGENT_CORS_ORIGINS` | `http://localhost:4200` | Comma-separated browser origins allowed to call the service. |
 | `SQL_AGENT_SECURE_COOKIES` | `true` | Send the session cookie over HTTPS only. `false` is for plain HTTP on this machine. |
 | `SQL_AGENT_REGISTRATION` | `open` | Whether anyone may sign up, until an admin changes it. |
-| `SQL_AGENT_USER_DAILY_TOKEN_BUDGET` | `1000000` | Model tokens one person may spend per UTC day. |
+| `SQL_AGENT_USER_DAILY_TOKEN_BUDGET` | `1000000` | Model tokens one person may spend per UTC day, until an admin sets a default usage limit in the console. |
 | `SQL_AGENT_PUBLIC_URL` | `http://localhost:4200` | The address people open. Google returns them here. |
 | `SQL_AGENT_GOOGLE_CLIENT_ID`, `_SECRET` | none | Google sign-in, off unless both are set. The secret is never logged; never commit it. |
 | `SQL_AGENT_SMTP_HOST`, `_USERNAME`, `_PASSWORD` | none | The mail server and its sign-in. Email is off unless these and `SQL_AGENT_MAIL_FROM` are set. The password is never logged; never commit it. |
@@ -408,7 +465,8 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/users.py` | Manage accounts from the command line. |
 | `sql_agent/admin_routes.py`, `jobs.py`, `metrics.py` | The admin console's routes, its fixed checks and their runner, and figures read from the logs. |
 | `sql_agent/conversations.py` | Stores conversations in SQLite: every answer for the interface, and the recent turns a follow-up is shown. |
-| `sql_agent/limits.py` | Concurrency and token budgets for the service. |
+| `sql_agent/limits.py` | Concurrency and token budgets for the service, and what each person's running questions are held to. |
+| `sql_agent/usage.py` | What each person has spent, one row per model call, and the usage limit they are held to. |
 | `sql_agent/requestlog.py` | Logs each HTTP request. |
 | `sql_agent/agent.py` | The agent loop, and the reusable core a web service will call. |
 | `sql_agent/answer.py` | The shape of an answer, its rendering and its self-checks. |
@@ -417,9 +475,14 @@ All settings are optional environment variables, read from the shell or from `Ba
 | `sql_agent/payload.py` | The answer as the service sends, stores and reports it. |
 | `sql_agent/report.py` | One answer as a self-contained HTML report. |
 | `sql_agent/runlog.py` | Appends each run to the log. |
-| `sql_agent/evaluate.py` | Scores the agent against known answers. |
+| `sql_agent/evaluate.py` | Asks the agent the evaluation questions: one run, or a campaign of many with a budget. |
+| `sql_agent/evalset.py` | The question files, the gold SQL and the frozen expected values. |
+| `sql_agent/evalscore.py` | The scoring rules: values, behaviour, execution accuracy, citations. |
+| `sql_agent/evaluate_summary.py` | Every table of a campaign, built from its saved results, alone or beside other campaigns (`--also`, `--out`). |
+| `sql_agent/localserver.py` | What a self-hosted model server holds, read from the server before an evaluation run and recorded in it. |
+| `evals/make_figures.py` | Every figure of a campaign, drawn from its tables. Needs matplotlib. |
 | `sql_agent/check_security.py` | The attack catalogue and its runner. |
-| `evals/<dataset>/questions.yaml` | Each dataset's evaluation set, with hand-verified answers. |
+| `evals/<dataset>/questions.yaml` | Each dataset's evaluation set: questions with gold SQL. `expected.json` beside it holds the values that SQL gives. |
 | `sql_agent/tools.py` | The tools the agent can call, and the record of what they did. |
 | `sql_agent/prompts.py` | The agent's core instructions, the same for every dataset. |
 | `sql_agent/datasets/` | The datasets the agent can answer from, each one's identity columns and files, and which one is active (ADR 0010). |

@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from .appdb import AppDatabase
 from .passwords import check_rules, hash_password, verify_password
+from .usage import InvalidLimit, UsageLimit
 
 ROLES = ("user", "admin")
 MAX_EMAIL_CHARS = 254
@@ -64,10 +65,23 @@ class User:
     default_effort: str | None
     created_at: str
     last_seen_at: str | None
+    caveats_choice: bool | None = None
+    """Their own choice to be shown assumptions and caveats, or None if they have not made one."""
+    limit: UsageLimit | None = None
+    """Their own usage limit, or None while they follow the default (usage.py)."""
 
     @property
     def is_admin(self) -> bool:
         return self.role == "admin"
+
+    @property
+    def show_caveats(self) -> bool:
+        """Whether answers show their assumptions and caveats to this person.
+
+        Their own choice if they have made one. Otherwise the role decides: an admin sees
+        them and a user does not, so a person whose role changes follows the new role.
+        """
+        return self.is_admin if self.caveats_choice is None else self.caveats_choice
 
 
 @dataclass(frozen=True)
@@ -189,8 +203,15 @@ class AccountStore:
         default_model: str | None = None,
         default_effort: str | None = None,
         clear_default_model: bool = False,
+        show_caveats: bool | None = None,
+        clear_show_caveats: bool = False,
     ) -> User:
+        """Change what is given. `clear_show_caveats` returns that choice to the role's default."""
         with self._lock:
+            if clear_show_caveats:
+                self._db.execute("UPDATE users SET show_caveats = NULL WHERE id = ?", (user_id,))
+            elif show_caveats is not None:
+                self._db.execute("UPDATE users SET show_caveats = ? WHERE id = ?", (int(show_caveats), user_id))
             if name is not None:
                 self._db.execute("UPDATE users SET name = ? WHERE id = ?", (name.strip()[:MAX_NAME_CHARS], user_id))
             if clear_default_model:
@@ -200,6 +221,16 @@ class AccountStore:
                     "UPDATE users SET default_model = ?, default_effort = ? WHERE id = ?",
                     (default_model, default_effort, user_id),
                 )
+            return self._require(user_id)
+
+    def set_limit(self, user_id: str, limit: UsageLimit | None) -> User:
+        """Give the person their own usage limit, or None to have them follow the default."""
+        with self._lock:
+            self._require(user_id)
+            self._db.execute(
+                "UPDATE users SET limit_unit = ?, limit_amount = ?, limit_period = ? WHERE id = ?",
+                (None, None, None, user_id) if limit is None else (limit.unit, limit.amount, limit.period, user_id),
+            )
             return self._require(user_id)
 
     def change_password(self, user_id: str, new: str, *, current: str | None) -> None:
@@ -470,4 +501,15 @@ def _user(row: sqlite3.Row) -> User:
         default_effort=row["default_effort"],
         created_at=row["created_at"],
         last_seen_at=row["last_seen_at"],
+        caveats_choice=None if row["show_caveats"] is None else bool(row["show_caveats"]),
+        limit=_limit(row),
     )
+
+
+def _limit(row: sqlite3.Row) -> UsageLimit | None:
+    if row["limit_unit"] is None or row["limit_amount"] is None or row["limit_period"] is None:
+        return None
+    try:
+        return UsageLimit(row["limit_unit"], row["limit_amount"], row["limit_period"])
+    except InvalidLimit:
+        return None  # changed by hand to something a limit cannot be: the default applies

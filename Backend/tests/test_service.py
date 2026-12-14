@@ -9,12 +9,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sql_agent.accounts import AccountStore
-from sql_agent.agent import AgentError, AgentResult, AgentStopped
+from sql_agent.agent import AgentError, AgentOverLimit, AgentResult, AgentStopped, ModelCall
 from sql_agent.answer import AnswerIssues, ChartRequest, Draft, Finding, StructuredAnswer, TimeWindow
 from sql_agent.charts import resolve_charts
 from sql_agent.config import load_settings
 from sql_agent.conversations import ConversationStore
 from sql_agent.limits import SpendingLimits
+from sql_agent.models import call_cost, find_model
+from sql_agent.usage import UsageLimit, UsageStore
 from sql_agent.db import ReadOnlyDatabase
 from sql_agent.semantic import load_semantic_layer
 from sql_agent.payload import answer_payload
@@ -71,13 +73,27 @@ class StubAgent:
         self.histories = []
         self.choices = []
 
-    def answer(self, question, *, history=(), on_event=None, on_draft=None, model=None, effort=None, should_stop=None):
+    def answer(
+        self,
+        question,
+        *,
+        history=(),
+        on_step=None,
+        on_draft=None,
+        model=None,
+        effort=None,
+        should_stop=None,
+        on_usage=None,
+        over_limit=None,
+        max_tokens=None,
+    ):
         self.questions.append(question)
         self.histories.append(tuple(history))
         self.choices.append((model, effort))
-        if on_event is not None:
-            on_event("sql", "SELECT COUNT(*) AS n FROM conditions")
-            on_event("sql_result", "1 rows in 3 ms")
+        if on_step is not None:
+            # As steps were reported before they had ids: one for the call, one for its result.
+            on_step({"kind": "sql", "detail": "SELECT COUNT(*) AS n FROM conditions"})
+            on_step({"kind": "sql_result", "detail": "1 rows in 3 ms"})
         if on_draft is not None:
             on_draft(Draft(headline="Eight patients"))
             on_draft(Draft(headline="Eight patients have diabetes.", findings=("8 patients match",)))
@@ -393,8 +409,10 @@ def test_a_run_whose_reader_never_arrives_still_finishes_and_frees_the_conversat
 
     async def ask_and_walk_away():
         background = set()
-        claim = _claim(store, limits, None, user)
-        _start(agent, store, limits, claim, "How many have diabetes?", background, _Choice("claude-opus-5", "high"))
+        choice = _Choice("claude-opus-5", "high")
+        usage = UsageStore(store.database)
+        claim = _claim(store, limits, usage, settings, None, user, "synthea", choice)
+        _start(agent, store, limits, usage, claim, "How many have diabetes?", background, choice)
         await asyncio.gather(*background)
         return claim.conversation_id
 
@@ -754,7 +772,58 @@ def test_the_models_on_offer_are_listed_with_the_default(settings, db):
     assert "claude-fable-5-1" not in ids, "admins only, and nobody is an admin before accounts"
     haiku = next(model for model in body["models"] if model["id"] == "claude-haiku-5-5")
     assert haiku["efforts"] == ["low", "medium", "high", "xhigh", "max"]
-    assert haiku["input_price"] == 0.10 and haiku["evaluated"] is None
+    assert haiku["input_price"] == 0.10 and haiku["evaluated"] == find_model("claude-haiku-5-5").evaluated
+    sonnet_5 = next(model for model in body["models"] if model["id"] == "claude-sonnet-5")
+    assert sonnet_5["evaluated"] is None, "not run, so the picker says Not yet evaluated"
+    assert not any(model["self_hosted"] for model in body["models"])
+    assert "qwen3.8-27b-local" not in ids, "no self-hosted server is set, so none is offered"
+    refused = client.post("/api/ask", json={"question": "How many?", "model": "qwen3.8-27b-local", "effort": "high"})
+    assert refused.status_code == 422 and refused.json()["error"] == "model_choice"
+
+
+def _local_client(settings, db, held):
+    import dataclasses
+
+    agent = StubAgent(dataclasses.replace(settings, local_model_url="http://127.0.0.1:11435"), db)
+    app = create_app(agent, google=None, mailer=None, local_models=lambda: frozenset(held))
+    client = TestClient(app, headers=CSRF)
+    _sign_in(client)
+    return client, agent
+
+
+def test_self_hosted_models_are_offered_to_everyone_while_their_server_holds_them(settings, db):
+    client, agent = _local_client(settings, db, {"qwen3.8-27b-local", "glm-4.7-flash-local", "qwen3.8:27b-q8_0"})
+    body = client.get("/api/models").json()
+    local = {model["id"]: model for model in body["models"] if model["self_hosted"]}
+    assert set(local) == {"qwen3.8-27b-local", "glm-4.7-flash-local"}
+    assert local["qwen3.8-27b-local"]["input_price"] == 0 and local["qwen3.8-27b-local"]["efforts"] == ["high"]
+    answer = client.post("/api/ask", json={"question": "How many?", "model": "glm-4.7-flash-local", "effort": "high"})
+    assert answer.status_code == 200 and agent.choices[-1] == ("glm-4.7-flash-local", "high")
+
+
+def test_only_the_self_hosted_models_the_server_holds_are_offered(settings, db):
+    client, agent = _local_client(settings, db, {"glm-4.7-flash-local"})
+    ids = [model["id"] for model in client.get("/api/models").json()["models"]]
+    assert "glm-4.7-flash-local" in ids and "qwen3.8-27b-local" not in ids
+    assert "claude-opus-5" in ids, "the Claude models never depend on the model server"
+    refused = client.post("/api/ask", json={"question": "How many?", "model": "qwen3.8-27b-local", "effort": "high"})
+    assert refused.status_code == 422 and "not on our model server now" in refused.json()["message"]
+    saved = client.patch("/api/account", json={"default_model": "qwen3.8-27b-local", "default_effort": "high"})
+    assert saved.status_code == 422
+
+
+def test_a_default_model_the_server_no_longer_holds_falls_back_to_the_service_default(settings, db):
+    held = {"glm-4.7-flash-local"}
+    import dataclasses
+
+    agent = StubAgent(dataclasses.replace(settings, local_model_url="http://127.0.0.1:11435"), db)
+    client = TestClient(create_app(agent, google=None, mailer=None, local_models=lambda: frozenset(held)), headers=CSRF)
+    _sign_in(client)
+    assert client.patch("/api/account", json={"default_model": "glm-4.7-flash-local", "default_effort": "high"}).status_code == 200
+    assert client.get("/api/models").json()["default_model"] == "glm-4.7-flash-local"
+    held.clear()  # the model was removed, or the server went down
+    body = client.get("/api/models").json()
+    assert body["default_model"] == "claude-opus-5" and not any(model["self_hosted"] for model in body["models"])
 
 
 def test_a_question_runs_on_the_model_and_effort_chosen_and_records_them(settings, db):
@@ -922,57 +991,296 @@ def test_a_new_chat_starts_on_the_person_s_default_model(settings, db):
     assert agent.choices[-1] == ("claude-opus-5", "high")
 
 
-def test_each_person_has_a_daily_budget_of_their_own(settings, db):
-    limits = SpendingLimits(
-        max_concurrent_runs=4,
-        daily_token_budget=10**7,
-        conversation_token_budget=10**7,
-        user_daily_token_budget=100_000,
-        reserve_tokens=60_000,
+class MeteredAgent(StubAgent):
+    """Reports its model calls as the real agent does, and asks between them whether to go on."""
+
+    def __init__(self, *args, calls=((900, 40, 1), (300, 110, 0)), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls = calls
+        """Each call's input tokens, output tokens and tool calls. The default adds up to the stand-in's totals."""
+        self.caps = []
+
+    def answer(self, question, *, model=None, on_usage=None, over_limit=None, max_tokens=None, **kwargs):
+        self.caps.append(max_tokens)
+        for index, (input_tokens, output_tokens, tools) in enumerate(self.calls, start=1):
+            if on_usage is not None:
+                on_usage(
+                    ModelCall(
+                        index=index,
+                        model=model or self.settings.model,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        tool_calls=tools,
+                    )
+                )
+            if tools and over_limit is not None:
+                reason = over_limit()
+                if reason:
+                    raise AgentOverLimit(reason)
+        return super().answer(question, model=model, **kwargs)
+
+
+def _metered(settings, db, *, limits=None, conversations=None, **kwargs):
+    agent = MeteredAgent(settings, db, **kwargs)
+    client = TestClient(create_app(agent, conversations, limits=limits, google=None, mailer=None), headers=CSRF)
+    _sign_in(client)
+    return client, agent
+
+
+def _limit(client, unit, amount, period, user_id=None):
+    client.app.state.accounts.set_limit(user_id or client.user_id, UsageLimit(unit, amount, period))
+
+
+def _spend(client, input_tokens, output_tokens=0, *, model="claude-opus-5", user_id=None):
+    """Usage recorded as an earlier question's would be."""
+    client.app.state.usage.record(
+        user_id=user_id or client.user_id,
+        conversation_id="e" * 32,
+        turn=1,
+        dataset="synthea",
+        model=model,
+        call_index=1,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=call_cost(model, input_tokens, output_tokens),
+        outcome="answered",
     )
-    ann, agent = _client(settings, db, limits=limits)
-    limits.settle(limits.reserve("elsewhere", user_id=ann.user_id), 50_000)
-    response = ann.post("/api/ask", json={"question": "q"})
+
+
+def _events_of(client):
+    rows = client.app.state.usage._db.execute(
+        "SELECT user_id, conversation_id, turn, dataset, model, call_index, input_tokens, output_tokens, cost_usd, outcome"
+        " FROM usage_events ORDER BY id"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def test_each_model_call_is_recorded_with_who_made_it_and_what_it_cost(settings, db):
+    client, _ = _metered(settings, db)
+    asked = client.post("/api/ask", json={"question": "q", "model": "claude-haiku-5-5"}).json()
+    events = _events_of(client)
+    assert [(event["call_index"], event["input_tokens"], event["output_tokens"]) for event in events] == [
+        (1, 900, 40),
+        (2, 300, 110),
+    ]
+    assert all(
+        (event["user_id"], event["conversation_id"], event["turn"], event["dataset"], event["model"], event["outcome"])
+        == (client.user_id, asked["conversation_id"], 1, "synthea", "claude-haiku-5-5", "answered")
+        for event in events
+    )
+    # Haiku 5.5 is $0.10 in and $0.50 out per million tokens.
+    assert events[0]["cost_usd"] == pytest.approx((900 * 0.10 + 40 * 0.50) / 1e6)
+    assert sum(event["cost_usd"] for event in events) == pytest.approx((1200 * 0.10 + 150 * 0.50) / 1e6)
+
+
+def test_an_agent_that_does_not_report_its_calls_is_recorded_as_one_event(settings, db):
+    client, _ = _client(settings, db)
+    client.post("/api/ask", json={"question": "q"})
+    (event,) = _events_of(client)
+    assert (event["call_index"], event["input_tokens"], event["output_tokens"], event["outcome"]) == (0, 1200, 150, "answered")
+    assert event["cost_usd"] == pytest.approx(0.00975)
+
+
+def test_each_person_is_held_to_their_own_limit(settings, db):
+    ann, agent = _metered(settings, db)
+    _limit(ann, "tokens", 100_000, "day")
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 200
+    _spend(ann, 50_000)
+
+    response = ann.post("/api/ask", json={"question": "again"})
     assert response.status_code == 429 and response.json()["error"] == "user_budget"
+    # 48,650 are left, and a question is held to the 60,000 token reserve.
+    message = response.json()["message"]
+    assert "You have 48,650 tokens left of your limit of 100,000 tokens per day" in message
+    assert "needs 60,000 tokens of room" in message and "It resets on" in message and "00:00 UTC" in message
+    assert agent.questions == ["q"], "the model was not called for the refused question"
+    # Someone else follows the default, and is not affected.
     assert _second_user(ann).post("/api/ask", json={"question": "q"}).status_code == 200
 
-def test_your_usage_shows_today_against_your_budget_and_this_month_by_model(settings, db):
-    client, _ = _client(settings, db)
+
+def test_a_refused_question_leaves_its_conversation_free_and_nothing_held(settings, db):
+    ann, _ = _metered(settings, db)
+    conversation_id = ann.post("/api/ask", json={"question": "q"}).json()["conversation_id"]
+    _limit(ann, "tokens", 50_000, "day")
+    refused = ann.post("/api/ask", json={"question": "more", "conversation_id": conversation_id})
+    assert refused.status_code == 429
+    _limit(ann, "tokens", 500_000, "day")
+    assert ann.post("/api/ask", json={"question": "more", "conversation_id": conversation_id}).status_code == 200
+    assert ann.get("/api/account/usage").json()["held_tokens"] == 0
+
+
+def test_a_limit_in_dollars_counts_what_the_calls_cost(settings, db):
+    ann, _ = _metered(settings, db)
+    _limit(ann, "usd", 1, "month")
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 200  # $0.00975 on Opus 5
+    _spend(ann, 200_000)  # another $1.00
+    response = ann.post("/api/ask", json={"question": "again"})
+    assert response.status_code == 429
+    assert response.json()["message"].startswith("You have used your limit of $1.00 per month. It resets on 1 ")
+
+
+def test_a_limit_in_dollars_has_more_room_for_a_cheaper_model(settings, db):
+    ann, agent = _metered(settings, db)
+    _limit(ann, "usd", 0.25, "month")
+    # A question is held to what 60,000 input tokens cost: $0.30 on Opus 5, $0.006 on Haiku 5.5.
+    dear = ann.post("/api/ask", json={"question": "q", "model": "claude-opus-5"})
+    assert dear.status_code == 429
+    assert "You have $0.25 left of your limit of $0.25 per month" in dear.json()["message"]
+    assert "needs $0.30 of room to start. A cheaper model needs less." in dear.json()["message"]
+    assert ann.post("/api/ask", json={"question": "q", "model": "claude-haiku-5-5"}).status_code == 200
+    assert agent.questions == ["q"]
+
+
+def test_two_questions_at_once_cannot_both_start_on_the_same_room(settings, db):
+    limits = SpendingLimits.from_settings(settings)
+    ann, _ = _metered(settings, db, limits=limits)
+    _limit(ann, "tokens", 100_000, "day")
+    running = limits.reserve("elsewhere", user_id=ann.user_id)  # a question of theirs still being answered
+    assert ann.get("/api/account/usage").json()["held_tokens"] == 60_000
+
+    response = ann.post("/api/ask", json={"question": "q"})
+    assert response.status_code == 429
+    assert "You have 40,000 tokens left of your limit of 100,000 tokens per day while your other question is running" in (
+        response.json()["message"]
+    )
+    limits.settle(running, 1_000)
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 200
+
+
+def test_a_question_is_ended_between_model_calls_once_the_limit_is_reached(settings, db):
+    store = ConversationStore()
+    # The first call alone passes the limit, and asks for a query to be run.
+    ann, agent = _metered(settings, db, conversations=store, calls=((70_000, 500, 1), (300, 110, 0)))
+    _limit(ann, "tokens", 65_000, "day")
+
+    response = ann.post("/api/ask", json={"question": "q"})
+    assert response.status_code == 429 and response.json()["error"] == "user_budget"
+    message = response.json()["message"]
+    assert message.startswith("This question was stopped because it reached your limit of 65,000 tokens per day.")
+    assert "It resets on" in message and message.endswith("Nothing was saved for it.")
+    # Only the first call was made, it is recorded, and nothing was stored for the question.
+    assert [(event["call_index"], event["input_tokens"], event["outcome"]) for event in _events_of(ann)] == [(1, 70_000, "stopped")]
+    assert store.list(owner=ann.user_id) == []
+    usage = ann.get("/api/account/usage").json()
+    assert (usage["used_tokens"], usage["remaining"], usage["held_tokens"]) == (70_500, 0, 0)
+    assert ann.post("/api/ask", json={"question": "q"}).json()["message"].startswith("You have used your limit")
+
+
+def test_a_streamed_question_ended_by_the_limit_says_why(settings, db):
+    ann, _ = _metered(settings, db, calls=((70_000, 500, 1), (300, 110, 0)))
+    _limit(ann, "tokens", 65_000, "day")
+    events = _events(ann.post("/api/ask/stream", json={"question": "q"}))
+    kind, data = events[-1]
+    assert kind == "error" and (data["error"], data["status"]) == ("user_budget", 429)
+    assert "reached your limit of 65,000 tokens per day" in data["message"]
+
+
+def test_the_call_that_writes_the_answer_is_kept_even_if_it_passes_the_limit(settings, db):
+    ann, _ = _metered(settings, db, calls=((900, 40, 1), (70_000, 110, 0)))
+    _limit(ann, "tokens", 65_000, "day")
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 200
+    assert [event["outcome"] for event in _events_of(ann)] == ["answered", "answered"]
+
+
+def test_a_question_that_fails_still_counts_what_it_used(settings, db):
+    store = ConversationStore()
+    ann, _ = _metered(settings, db, conversations=store, fail_with=AgentError("The model finished without writing an answer."))
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 422
+    assert [(event["call_index"], event["outcome"]) for event in _events_of(ann)] == [(1, "failed"), (2, "failed")]
+    usage = ann.get("/api/account/usage").json()
+    assert (usage["used_tokens"], usage["questions"], usage["held_tokens"]) == (1350, 1, 0)
+    assert store.list(owner=ann.user_id) == []
+
+
+def test_a_stopped_question_is_recorded_as_stopped(settings, db):
+    ann, _ = _metered(settings, db, fail_with=AgentStopped("Stopped before the answer was finished."))
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 409
+    assert {event["outcome"] for event in _events_of(ann)} == {"stopped"}
+
+
+def test_deleting_a_conversation_does_not_take_its_cost_away(settings, db):
+    ann, _ = _metered(settings, db)
+    conversation_id = ann.post("/api/ask", json={"question": "q"}).json()["conversation_id"]
+    assert ann.delete(f"/api/conversations/{conversation_id}").status_code == 204
+    usage = ann.get("/api/account/usage").json()
+    assert (usage["used_tokens"], usage["questions"]) == (1350, 1)
+
+
+def test_the_output_limit_is_lowered_to_what_the_limit_has_left(settings, db):
+    limits = SpendingLimits(max_concurrent_runs=4, daily_token_budget=10**7, conversation_token_budget=10**7, reserve_tokens=5_000)
+    ann, agent = _metered(settings, db, limits=limits)
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 200
+    assert agent.caps == [16_000], "with room to spare a call keeps the usual limit"
+
+    _limit(ann, "tokens", 7_350, "day")  # 1,350 are spent, so 6,000 are left
+    assert ann.post("/api/ask", json={"question": "q"}).status_code == 200
+    assert agent.caps[-1] == 6_000
+
+
+def test_a_question_is_refused_when_what_is_left_is_too_little_for_an_answer(settings, db):
+    limits = SpendingLimits(max_concurrent_runs=4, daily_token_budget=10**7, conversation_token_budget=10**7, reserve_tokens=2_000)
+    ann, agent = _metered(settings, db, limits=limits)
+    _limit(ann, "tokens", 3_000, "day")
+    response = ann.post("/api/ask", json={"question": "q"})
+    assert response.status_code == 429 and response.json()["error"] == "user_budget"
+    assert "is too little for an answer on this model" in response.json()["message"]
+    assert agent.questions == []
+
+    # In dollars the room is what it buys of the model's output: $0.05 buys 2,000 tokens of
+    # Opus 5 at $25 per million, and 100,000 of Haiku 5.5.
+    _limit(ann, "usd", 0.05, "day")
+    assert ann.post("/api/ask", json={"question": "q", "model": "claude-opus-5"}).status_code == 429
+    assert ann.post("/api/ask", json={"question": "q", "model": "claude-haiku-5-5"}).status_code == 200
+    assert agent.caps == [16_000]
+
+
+def test_your_usage_shows_this_period_against_your_limit_and_this_month_by_model(settings, db):
+    client, _ = _metered(settings, db)
     client.post("/api/ask", json={"question": "q1"})
     client.post("/api/ask", json={"question": "q2", "model": "claude-haiku-5-5", "effort": "low"})
     client.post("/api/ask", json={"question": "q3", "model": "claude-haiku-5-5"})
 
     usage = client.get("/api/account/usage").json()
-    assert usage["today_tokens"] == 3 * 1350 and usage["daily_budget"] == settings.user_daily_token_budget
+    # Nobody has set a limit, so the settings' daily token budget is the one in force.
+    assert usage["limit"] == {"unit": "tokens", "amount": settings.user_daily_token_budget, "period": "day"}
+    assert usage["personal_limit"] is False
+    assert (usage["used_tokens"], usage["used"], usage["remaining"]) == (4050, 4050, settings.user_daily_token_budget - 4050)
+    assert usage["resets_at"] > usage["period_start"] and usage["period_start"].endswith("T00:00:00+00:00")
     assert (usage["questions"], usage["input_tokens"], usage["output_tokens"]) == (3, 3600, 450)
     by_model = {item["model"]: item for item in usage["by_model"]}
     assert by_model["claude-haiku-5-5"]["questions"] == 2 and by_model["claude-haiku-5-5"]["label"] == "Haiku 5.5"
     # 1,200 in and 150 out at Opus 5's $5 and $25 per million.
     assert by_model["claude-opus-5"]["estimated_cost_usd"] == pytest.approx(0.00975)
-    assert usage["estimated_cost_usd"] == pytest.approx(0.00975 + 2 * (1200 * 0.10 + 150 * 0.50) / 1e6, abs=1e-4)
+    haiku = 2 * (1200 * 0.10 + 150 * 0.50) / 1e6
+    assert usage["estimated_cost_usd"] == pytest.approx(0.00975 + haiku)
+    assert usage["used_cost_usd"] == pytest.approx(0.00975 + haiku)
+
+    _limit(client, "usd", 5, "month")
+    own = client.get("/api/account/usage").json()
+    assert own["limit"] == {"unit": "usd", "amount": 5, "period": "month"} and own["personal_limit"] is True
+    assert own["used"] == pytest.approx(0.00975 + haiku) and own["remaining"] == pytest.approx(5 - 0.00975 - haiku)
 
     other = _second_user(client).get("/api/account/usage").json()
-    assert other["questions"] == 0 and other["by_model"] == [] and other["today_tokens"] == 0
+    assert other["questions"] == 0 and other["by_model"] == [] and other["used_tokens"] == 0
 
 
-def test_a_restart_does_not_reset_a_person_s_daily_budget(settings, db):
+def test_a_restart_does_not_reset_what_a_person_has_spent(settings, db):
     store = ConversationStore()
-    first, _ = _client(settings, db, conversations=store)
-    first.post("/api/ask", json={"question": "q"})  # 1,350 tokens, stored with the answer
+    first, _ = _metered(settings, db, conversations=store)
+    first.post("/api/ask", json={"question": "q"})  # 1,350 tokens, recorded call by call
+    _limit(first, "tokens", 61_000, "day")
 
-    # A new service on the same store: its ledger starts empty, as after a restart.
-    limits = SpendingLimits(
-        max_concurrent_runs=4,
-        daily_token_budget=10**7,
-        conversation_token_budget=10**7,
-        user_daily_token_budget=61_000,
-        reserve_tokens=60_000,
-    )
-    again, agent = _client(settings, db, conversations=store, limits=limits)
-    assert again.get("/api/account/usage").json()["today_tokens"] == 1350
+    # A new service on the same file: its ledger starts empty, as after a restart.
+    again, agent = _metered(settings, db, conversations=store, limits=SpendingLimits.from_settings(settings))
+    assert again.get("/api/account/usage").json()["used_tokens"] == 1350
     response = again.post("/api/ask", json={"question": "q"})
     assert response.status_code == 429 and response.json()["error"] == "user_budget"
     assert agent.questions == []
+
+
+def test_usage_needs_a_session(settings, db):
+    client, _ = _client(settings, db, signed_in=False)
+    assert client.get("/api/account/usage").status_code == 401
 
 
 def test_a_question_can_be_stopped_and_nothing_is_saved_for_it(settings, db):
@@ -1024,3 +1332,118 @@ def test_a_streamed_question_that_is_stopped_ends_with_a_stopped_event(settings,
     events = [block.split("\n")[0] for block in holder["text"].strip().split("\n\n")]
     assert events[0] == "event: conversation" and events[-1] == "event: error"
     assert '"error": "stopped"' in holder["text"]
+
+
+class SteppingAgent(StubAgent):
+    """Reports steps as the real agent does: with ids, and a tool's step again once it has its result."""
+
+    def answer(self, question, *, on_step=None, **kwargs):
+        if on_step is not None:
+            on_step({"id": 1, "kind": "reasoning", "detail": "Count the matching patients.", "status": "ok", "at_ms": 5})
+            on_step({"id": 2, "kind": "turn", "detail": "Asked for 1 query", "status": "ok", "input_tokens": 900, "output_tokens": 40})
+            call = {
+                "id": 3,
+                "kind": "sql",
+                "detail": "SELECT COUNT(*) AS n FROM conditions",
+                "status": "running",
+                "tool": "run_sql",
+                "input": {"query": "SELECT COUNT(*) AS n FROM conditions"},
+                "sql": "SELECT COUNT(*) AS n FROM conditions",
+            }
+            on_step(call)
+            on_step({**call, "status": "ok", "query_number": 1, "row_count": 1, "elapsed_ms": 3.0, "columns": ["n"], "preview": [[8]]})
+        return super().answer(question, **kwargs)
+
+
+def _stepping_client(settings, db, **kwargs):
+    agent = SteppingAgent(settings, db)
+    client = TestClient(create_app(agent, google=None, mailer=None, **kwargs), headers=CSRF)
+    _sign_in(client)
+    return client
+
+
+def test_the_stream_sends_a_step_when_it_starts_and_again_with_its_result(settings, db):
+    client = _stepping_client(settings, db)
+    events = _events(client.post("/api/ask/stream", json={"question": "How many have diabetes?"}))
+    steps = [data for event, data in events if event == "step"]
+    assert [(step["id"], step["kind"], step["status"]) for step in steps] == [
+        (1, "reasoning", "ok"),
+        (2, "turn", "ok"),
+        (3, "sql", "running"),
+        (3, "sql", "ok"),
+    ]
+    assert steps[1] == {"kind": "turn", "detail": "Asked for 1 query", "id": 2, "status": "ok", "input_tokens": 900, "output_tokens": 40}
+    assert "row_count" not in steps[2] and steps[2]["input"] == {"query": "SELECT COUNT(*) AS n FROM conditions"}
+    assert steps[3]["row_count"] == 1 and steps[3]["preview"] == [[8]] and steps[3]["columns"] == ["n"]
+
+
+def test_a_stored_conversation_keeps_each_step_once_as_it_ended(settings, db):
+    client = _stepping_client(settings, db)
+    asked = client.post("/api/ask", json={"question": "How many have diabetes?"}).json()
+    (turn,) = client.get(f"/api/conversations/{asked['conversation_id']}").json()["history"]
+    assert [(step["id"], step["kind"], step["status"]) for step in turn["steps"]] == [
+        (1, "reasoning", "ok"),
+        (2, "turn", "ok"),
+        (3, "sql", "ok"),
+    ]
+    assert turn["steps"][2]["sql"] == "SELECT COUNT(*) AS n FROM conditions"
+    assert turn["steps"][2]["query_number"] == 1 and turn["steps"][2]["preview"] == [[8]]
+    assert turn["steps"][0] == {"kind": "reasoning", "detail": "Count the matching patients.", "id": 1, "status": "ok", "at_ms": 5}
+
+
+def test_a_steps_first_rows_are_not_stored_when_result_rows_are_not(settings, db):
+    store = ConversationStore()
+    settings = dataclasses.replace(settings, store_result_rows=False)
+    client = _stepping_client(settings, db, conversations=store)
+    events = _events(client.post("/api/ask/stream", json={"question": "How many have diabetes?"}))
+    assert [data for event, data in events if event == "step"][-1]["preview"] == [[8]]
+    (turn,) = store.get(events[0][1]["conversation_id"], owner=client.user_id).turns
+    assert turn.answer["queries"][0]["rows"] == []
+    assert all("preview" not in step for step in turn.steps)
+    assert turn.steps[2]["row_count"] == 1 and turn.steps[2]["sql"] == "SELECT COUNT(*) AS n FROM conditions"
+
+
+def test_a_step_stored_before_steps_had_ids_is_returned_as_it_was(settings, db):
+    client, _ = _client(settings, db)
+    asked = _ask(client)
+    (turn,) = client.get(f"/api/conversations/{asked['conversation_id']}").json()["history"]
+    assert turn["steps"] == [
+        {"kind": "sql", "detail": "SELECT COUNT(*) AS n FROM conditions"},
+        {"kind": "sql_result", "detail": "1 rows in 3 ms"},
+    ]
+
+
+def test_a_report_leaves_out_caveats_for_a_person_who_has_them_switched_off(settings, db):
+    client, _ = _client(settings, db)
+    asked = _ask(client)
+    url = f"/api/conversations/{asked['conversation_id']}/turns/1/report"
+    # A user has not chosen, so they are hidden, though the answer still carries them.
+    assert asked["caveats"] == ["Small cohort."]
+    hidden = client.get(url).text
+    assert "Small cohort." not in hidden and "Caveats" not in hidden
+    assert "Definitions used" not in hidden
+    assert "Eight patients have diabetes." in hidden and "How the answer was reached" in hidden
+
+    assert client.patch("/api/account", json={"show_caveats": True}).json()["show_caveats"] is True
+    shown = client.get(url).text
+    assert "<h2>Caveats</h2>" in shown and "Small cohort." in shown
+    assert "<h2>Definitions used</h2>" in shown
+
+
+def test_an_admins_report_shows_caveats_by_default(settings, db):
+    client, _ = _client(settings, db, admin=True)
+    asked = _ask(client)
+    html = client.get(f"/api/conversations/{asked['conversation_id']}/turns/1/report").text
+    assert "<h2>Caveats</h2>" in html and "Small cohort." in html
+
+
+def test_hiding_caveats_changes_nothing_the_service_stores_or_sends(settings, db):
+    store = ConversationStore()
+    client, agent = _client(settings, db, conversations=store)
+    asked = _ask(client)
+    assert client.get("/api/auth/me").json()["show_caveats"] is False
+    # The answer, what is stored, and what a follow-up is shown all keep the caveat.
+    (turn,) = store.get(asked["conversation_id"], owner=client.user_id).turns
+    assert asked["caveats"] == turn.answer["caveats"] == ["Small cohort."]
+    _ask(client, "And heart disease?", asked["conversation_id"])
+    assert agent.histories[-1][0].question == "How many have diabetes?"

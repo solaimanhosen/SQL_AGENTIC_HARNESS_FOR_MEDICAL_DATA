@@ -60,6 +60,8 @@ def test_only_admins_may_use_the_console(admin):
         ("get", "/api/admin/jobs"),
         ("post", "/api/admin/jobs/echo/runs"),
         ("get", "/api/admin/users"),
+        ("get", "/api/admin/usage"),
+        ("get", "/api/admin/settings"),
         ("patch", "/api/admin/settings"),
     ):
         kwargs = {"json": {"registration_open": False}} if method == "patch" else {}
@@ -68,7 +70,7 @@ def test_only_admins_may_use_the_console(admin):
         response = getattr(user, method)(path, **kwargs)
         assert response.status_code == 403 and response.json()["error"] == "forbidden", path
         assert getattr(signed_out, method)(path, **kwargs).status_code == 401, path
-    assert admin.get("/api/admin/settings").json() == {"registration_open": True}, "nothing was changed"
+    assert admin.get("/api/admin/settings").json()["registration_open"] is True, "nothing was changed"
 
 
 def test_the_overview_says_what_is_up_and_who_uses_it(admin):
@@ -171,8 +173,110 @@ def test_an_admin_cannot_lock_themselves_or_everyone_out(admin):
 
 
 def test_registration_can_be_closed_from_the_console(admin):
-    assert admin.patch("/api/admin/settings", json={"registration_open": False}).json() == {"registration_open": False}
+    assert admin.patch("/api/admin/settings", json={"registration_open": False}).json()["registration_open"] is False
     stranger = TestClient(admin.app, headers=CSRF)
     assert stranger.get("/api/auth/config").json()["registration_open"] is False
     refused = stranger.post("/api/auth/register", json={"email": "new@example.org", "password": TEST_PASSWORD})
     assert refused.status_code == 403
+
+
+# Usage limits: the default for everyone, a person's own, and what each person has used.
+
+FALLBACK = {"unit": "tokens", "amount": 1_000_000, "period": "day"}
+
+
+def test_the_default_limit_is_the_settings_budget_until_an_admin_sets_one(admin):
+    assert admin.get("/api/admin/settings").json() == {
+        "registration_open": True,
+        "usage_limit_default": None,
+        "usage_limit_in_force": FALLBACK,
+    }
+    monthly = {"unit": "usd", "amount": 5, "period": "month"}
+    changed = admin.patch("/api/admin/settings", json={"usage_limit_default": monthly}).json()
+    assert changed == {"registration_open": True, "usage_limit_default": monthly, "usage_limit_in_force": monthly}
+    # It holds for everyone without their own limit, at once.
+    user = _second_user(admin, "user@example.org")
+    assert user.get("/api/account/usage").json()["limit"] == monthly
+    assert user.get("/api/account/usage").json()["personal_limit"] is False
+
+    cleared = admin.patch("/api/admin/settings", json={"usage_limit_default": None}).json()
+    assert cleared["usage_limit_default"] is None and cleared["usage_limit_in_force"] == FALLBACK
+
+
+def test_changing_one_setting_leaves_the_other_alone(admin):
+    weekly = {"unit": "tokens", "amount": 250_000, "period": "week"}
+    admin.patch("/api/admin/settings", json={"usage_limit_default": weekly})
+    closed = admin.patch("/api/admin/settings", json={"registration_open": False}).json()
+    assert closed["registration_open"] is False and closed["usage_limit_default"] == weekly
+    again = admin.patch("/api/admin/settings", json={"usage_limit_default": weekly}).json()
+    assert again["registration_open"] is False
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        {"unit": "euros", "amount": 5, "period": "month"},
+        {"unit": "usd", "amount": 5, "period": "year"},
+        {"unit": "usd", "amount": 0, "period": "month"},
+        {"unit": "usd", "amount": 0.001, "period": "month"},
+        {"unit": "tokens", "amount": 500, "period": "day"},
+        {"unit": "tokens", "amount": 1500.5, "period": "day"},
+        {"unit": "usd", "amount": 5},
+        "plenty",
+    ],
+)
+def test_a_limit_that_makes_no_sense_is_refused_and_nothing_changes(admin, limit):
+    assert admin.patch("/api/admin/settings", json={"usage_limit_default": limit}).status_code == 422
+    user_id = admin.get("/api/admin/users").json()[0]["id"]
+    assert admin.patch(f"/api/admin/users/{user_id}", json={"limit": limit}).status_code == 422
+    assert admin.get("/api/admin/settings").json()["usage_limit_default"] is None
+    assert admin.patch("/api/admin/settings", json={}).status_code == 422
+
+
+def test_an_admin_gives_a_person_their_own_limit_and_takes_it_back(admin):
+    user = _second_user(admin, "user@example.org")
+    own = {"unit": "usd", "amount": 2.5, "period": "week"}
+    changed = admin.patch(f"/api/admin/users/{user.user_id}", json={"limit": own})
+    assert changed.status_code == 200 and changed.json()["limit"] == own
+    assert changed.json()["role"] == "user" and changed.json()["disabled"] is False
+    mine = user.get("/api/account/usage").json()
+    assert mine["limit"] == own and mine["personal_limit"] is True
+
+    # Changing something else leaves the limit alone; null hands it back to the default.
+    assert admin.patch(f"/api/admin/users/{user.user_id}", json={"disabled": False}).json()["limit"] == own
+    assert admin.patch(f"/api/admin/users/{user.user_id}", json={"limit": None}).json()["limit"] is None
+    assert user.get("/api/account/usage").json()["limit"] == FALLBACK
+    assert admin.patch(f"/api/admin/users/{'f' * 32}", json={"limit": own}).status_code == 404
+
+
+def test_a_person_cannot_change_their_own_limit(admin):
+    user = _second_user(admin, "user@example.org")
+    refused = user.patch(f"/api/admin/users/{user.user_id}", json={"limit": {"unit": "usd", "amount": 999, "period": "day"}})
+    assert refused.status_code == 403
+    ignored = user.patch("/api/account", json={"limit": {"unit": "usd", "amount": 999, "period": "day"}, "name": "User"})
+    assert ignored.status_code == 200
+    assert user.get("/api/account/usage").json()["limit"] == FALLBACK
+
+
+def test_the_usage_view_lists_everyone_against_their_limit(admin):
+    user = _second_user(admin, "user@example.org")
+    _ask(admin)
+    _ask(user)
+    _ask(user)
+    own = {"unit": "usd", "amount": 2, "period": "month"}
+    admin.patch(f"/api/admin/users/{user.user_id}", json={"limit": own})
+
+    usage = admin.get("/api/admin/usage").json()
+    assert usage["default"]["usage_limit_in_force"] == FALLBACK
+    assert (usage["month_questions"], usage["month_tokens"]) == (3, 3 * 1350)
+    assert usage["month_cost_usd"] == pytest.approx(3 * 0.00975)
+    people = {person["email"]: person for person in usage["people"]}
+    assert set(people) == {"admin@example.org", "user@example.org"}
+    theirs, mine = people["user@example.org"], people["admin@example.org"]
+    assert (theirs["limit"], theirs["personal_limit"]) == (own, True)
+    assert theirs["used"] == pytest.approx(2 * 0.00975) and theirs["remaining"] == pytest.approx(2 - 2 * 0.00975)
+    assert (theirs["month_questions"], theirs["month_tokens"], theirs["used_tokens"]) == (2, 2700, 2700)
+    assert (mine["limit"], mine["personal_limit"], mine["used"], mine["role"]) == (FALLBACK, False, 1350, "admin")
+    assert mine["resets_at"] > mine["period_start"]
+    # Numbers and who they belong to, and nothing of what was asked.
+    assert "How many" not in json.dumps(usage)

@@ -6,9 +6,11 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { AgentApi, ApiError } from '../api/agent-api';
 import { AuthUser, MyUsage, SessionInfo } from '../api/types';
 import { provideAppRouter } from '../app.config';
+import { Auth } from '../auth/auth';
 import { catalogFixture, userFixture } from '../testing/fixtures';
 import { THEME_KEY } from '../ui/theme';
 import { describeAgent, isMobileAgent } from './describe-agent';
+import { amountText, limitProblem, limitText, resetText } from './limit-format';
 import { dollars } from './usage-section';
 
 const CHROME_MAC =
@@ -36,9 +38,16 @@ const SESSIONS: SessionInfo[] = [
 ];
 
 const USAGE: MyUsage = {
-  day: '2026-10-21',
-  today_tokens: 250_000,
-  daily_budget: 1_000_000,
+  limit: { unit: 'tokens', amount: 1_000_000, period: 'day' },
+  personal_limit: false,
+  period_start: '2026-10-21T00:00:00+00:00',
+  resets_at: '2026-10-22T00:00:00+00:00',
+  used_tokens: 250_000,
+  used_cost_usd: 1.2519,
+  held_tokens: 0,
+  held_cost_usd: 0,
+  used: 250_000,
+  remaining: 750_000,
   month_start: '2026-10-01',
   questions: 3,
   input_tokens: 50_000,
@@ -258,6 +267,55 @@ describe('preferences', () => {
     expect(api.models).toHaveBeenCalledTimes(2);
   });
 
+  it('shows caveats to a person who has them on, and saves the switch at once', async () => {
+    const api = fakeApi(userFixture({ show_caveats: true }));
+    const { harness, page } = await open(api, '/account?tab=preferences');
+    const box = page.querySelector('.toggle-switch input') as HTMLInputElement;
+    expect(box.getAttribute('role')).toBe('switch');
+    expect(page.querySelector('.toggle-switch')?.textContent).toContain(
+      'Show caveats & assumptions',
+    );
+    expect(box.checked).toBe(true);
+
+    box.click();
+    await settle(harness);
+    expect(api.updateAccount).toHaveBeenCalledWith({ show_caveats: false });
+    expect(box.checked).toBe(false);
+    expect(page.querySelector('.toggle-switch + .settings-status')?.textContent?.trim()).toBe(
+      'Answers show the short form.',
+    );
+    expect(TestBed.inject(Auth).user()?.show_caveats).toBe(false);
+    // Neither the model nor the catalog is asked again for this.
+    expect(api.models).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts off for a user who has not chosen, and can be switched on', async () => {
+    const api = fakeApi(userFixture({ show_caveats: false }));
+    const { harness, page } = await open(api, '/account?tab=preferences');
+    const box = page.querySelector('.toggle-switch input') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    box.click();
+    await settle(harness);
+    expect(api.updateAccount).toHaveBeenCalledWith({ show_caveats: true });
+    expect(page.querySelector('.toggle-switch + .settings-status')?.textContent?.trim()).toBe(
+      'Answers show their full detail.',
+    );
+  });
+
+  it('puts the switch back when the change could not be saved', async () => {
+    const api = fakeApi(userFixture({ show_caveats: false }));
+    api.updateAccount.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'Try again later.'));
+    const { harness, page } = await open(api, '/account?tab=preferences');
+    const box = page.querySelector('.toggle-switch input') as HTMLInputElement;
+    box.click();
+    await settle(harness);
+    expect(box.checked).toBe(false);
+    const status = page.querySelector('.toggle-switch + .settings-status');
+    expect(status?.textContent?.trim()).toBe('Try again later.');
+    expect(status?.classList.contains('error')).toBe(true);
+    expect(TestBed.inject(Auth).user()?.show_caveats).toBe(false);
+  });
+
   it('switches the theme for this browser', async () => {
     localStorage.removeItem(THEME_KEY);
     const { harness, page } = await open(fakeApi(), '/account?tab=preferences');
@@ -271,29 +329,118 @@ describe('preferences', () => {
 });
 
 describe('usage', () => {
-  it('shows today against the budget and this month by model', async () => {
+  it('shows this period against the limit and this month by model', async () => {
     const { page } = await open(fakeApi(), '/account?tab=usage');
-    expect(page.querySelector('#today-title + .settings-lead')?.textContent).toContain(
-      '250,000 of 1,000,000 model tokens',
+    const lead = page.querySelector('#limit-title + .settings-lead')!;
+    expect(lead.querySelector('.used')?.textContent).toBe('250,000 tokens');
+    expect(lead.querySelector('.limit')?.textContent).toBe('1,000,000 tokens per day');
+    expect(lead.querySelector('.left')?.textContent?.trim()).toBe('750,000 tokens left.');
+    expect(lead.querySelector('.reset')?.textContent?.trim()).toBe(
+      'It resets on 22 October 2026 at 00:00 UTC.',
     );
-    expect(page.querySelector('[role=meter]')?.getAttribute('aria-valuenow')).toBe('250000');
+    const meter = page.querySelector('[role=meter]')!;
+    expect(meter.getAttribute('aria-valuenow')).toBe('250000');
+    expect(meter.getAttribute('aria-valuemax')).toBe('1000000');
+    expect(meter.getAttribute('aria-valuetext')).toBe(
+      '250,000 tokens of 1,000,000 tokens per day used',
+    );
+    expect((meter.querySelector('span') as HTMLElement).style.width).toBe('25%');
+    expect(page.querySelector('.period')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Today so far: 250,000 tokens, about $1.25.',
+    );
+    expect(page.querySelector('.held')).toBeNull();
+    expect(page.querySelector('.source')?.textContent?.trim()).toContain(
+      'the limit for everyone without their own',
+    );
     expect(page.querySelector('#month-title')?.textContent).toBe('This month, October 2026');
     expect(texts(page, 'tbody tr td:first-child')).toEqual(['Opus 5', 'Haiku 5.5']);
     expect(texts(page, 'tbody tr td:last-child')).toEqual(['$0.10', '$0.0036']);
   });
+
+  it('shows a limit in dollars, what is held for a running question, and whose limit it is', async () => {
+    const api = fakeApi();
+    api.myUsage.mockResolvedValue({
+      ...USAGE,
+      limit: { unit: 'usd', amount: 5, period: 'month' },
+      personal_limit: true,
+      resets_at: '2026-11-01T00:00:00+00:00',
+      used_tokens: 91_000,
+      used_cost_usd: 0.4519,
+      held_tokens: 60_000,
+      held_cost_usd: 0.3,
+      used: 0.7519,
+      remaining: 4.2481,
+    });
+    const { page } = await open(api, '/account?tab=usage');
+    const lead = page.querySelector('#limit-title + .settings-lead')!;
+    expect(lead.querySelector('.used')?.textContent).toBe('$0.75');
+    expect(lead.querySelector('.limit')?.textContent).toBe('$5.00 per month');
+    expect(lead.querySelector('.left')?.textContent?.trim()).toBe('$4.25 left.');
+    expect(lead.querySelector('.reset')?.textContent?.trim()).toBe(
+      'It resets on 1 November 2026 at 00:00 UTC.',
+    );
+    expect(page.querySelector('.held')?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+      '$0.30 of what is used is held for a question still running',
+    );
+    expect(page.querySelector('.source')?.textContent?.trim()).toBe(
+      'An admin set this limit for you.',
+    );
+  });
+
+  it('marks a limit that is used up', async () => {
+    const api = fakeApi();
+    api.myUsage.mockResolvedValue({
+      ...USAGE,
+      used_tokens: 1_020_000,
+      used: 1_020_000,
+      remaining: 0,
+    });
+    const { page } = await open(api, '/account?tab=usage');
+    expect(page.querySelector('.left')?.textContent?.trim()).toBe('None left.');
+    const meter = page.querySelector('[role=meter]')!;
+    expect(meter.classList.contains('full')).toBe(true);
+    expect((meter.querySelector('span') as HTMLElement).style.width).toBe('100%');
+  });
+});
+
+describe('wording for limits', () => {
+  it('reads amounts, limits and resets the way people say them', () => {
+    expect(amountText(1_234_567, 'tokens')).toBe('1,234,567 tokens');
+    expect(amountText(5, 'usd')).toBe('$5.00');
+    expect(amountText(1234.5, 'usd')).toBe('$1,234.50');
+    expect(amountText(0.0042, 'usd')).toBe('$0.0042');
+    expect(amountText(0, 'usd')).toBe('$0.00');
+    expect(limitText({ unit: 'usd', amount: 2.5, period: 'week' })).toBe('$2.50 per week');
+    expect(resetText('2027-01-01T00:00:00+00:00')).toBe('1 January 2027 at 00:00 UTC');
+  });
+
+  it('says why an amount cannot be a limit', () => {
+    expect(limitProblem('usd', 5)).toBeNull();
+    expect(limitProblem('tokens', 250_000)).toBeNull();
+    expect(limitProblem('usd', Number.NaN)).toBe('Enter an amount.');
+    expect(limitProblem('usd', 0)).toBe('A limit in US dollars is between $0.01 and $100,000.');
+    expect(limitProblem('usd', 100_000.01)).toContain('between $0.01');
+    expect(limitProblem('tokens', 999)).toBe(
+      'A limit in tokens is between 1,000 and 10,000,000,000.',
+    );
+    expect(limitProblem('tokens', 1500.5)).toBe('A limit in tokens is a whole number.');
+  });
 });
 
 describe('the profile menu', () => {
-  it('opens the account settings', async () => {
-    const { harness } = await open(fakeApi(), '/account?tab=usage');
-    (document.querySelector('app-profile-menu button') as HTMLButtonElement).click();
+  it('stays in the header here, where there is no sidebar, and opens Settings', async () => {
+    const { harness, page } = await open(fakeApi(), '/account?tab=usage');
+    const avatar = document.querySelector('app-profile-menu button') as HTMLButtonElement;
+    expect(avatar.classList.contains('avatar-button')).toBe(true);
+    expect(page.querySelector('.who-name')).toBeNull();
+    avatar.click();
     await settle(harness);
     const item = [...document.querySelectorAll<HTMLButtonElement>('.profile .menu-item')].find(
-      (button) => button.textContent?.trim() === 'Account settings',
+      (button) => button.textContent?.trim() === 'Settings',
     )!;
     item.click();
     await settle(harness);
-    expect(TestBed.inject(Router).url).toBe('/account');
+    expect(TestBed.inject(Router).url).toBe('/account?tab=preferences');
   });
 });
 

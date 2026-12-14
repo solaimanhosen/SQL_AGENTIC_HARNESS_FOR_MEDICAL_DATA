@@ -6,6 +6,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { AgentApi, ApiError, UNREACHABLE } from '../api/agent-api';
 import { ConversationSummary, DatasetInfo, Health, StreamEvent } from '../api/types';
 import { provideAppRouter } from '../app.config';
+import { Auth } from '../auth/auth';
 import {
   answerFixture,
   catalogFixture,
@@ -155,6 +156,30 @@ describe('ChatPage', () => {
     expect(element.querySelector('.meta')?.textContent).toContain('1 query');
   });
 
+  it('leaves caveats out of the answer for a person who has them switched off', async () => {
+    const api = fakeApi(answers);
+    api.me.mockResolvedValue(userFixture({ show_caveats: false }));
+    const { fixture, element } = await render(api);
+
+    (element.querySelector('.example') as HTMLButtonElement).click();
+    await fixture.whenStable();
+
+    expect(element.querySelector('.headline')?.textContent).toBe('Eight patients have diabetes.');
+    expect(element.querySelector('.caveats')).toBeNull();
+    expect(element.querySelector('.definitions')).toBeNull();
+    expect(element.querySelector('app-query-list')).toBeNull();
+    expect(element.querySelector('main')?.textContent).not.toContain('Small cohort.');
+    expect(element.querySelector('.findings .cite')?.textContent?.trim()).toBe('Query 1');
+
+    // Switched on in Settings, the answer already on the page shows them, with nothing asked again.
+    TestBed.inject(Auth).user.set(userFixture({ show_caveats: true }));
+    await fixture.whenStable();
+    expect(element.querySelector('.caveats')?.textContent).toContain('Small cohort.');
+    expect(element.querySelector('.definitions')).not.toBeNull();
+    expect(element.querySelector('app-query-list')).not.toBeNull();
+    expect(api.askStream).toHaveBeenCalledTimes(1);
+  });
+
   it('renders text from the data as text, never as HTML', async () => {
     const injected = '<img src=x onerror="alert(1)"> <b>bold</b>';
     const { fixture, element } = await render(
@@ -292,19 +317,86 @@ describe('ChatPage', () => {
     expect(box.style.overflowY).toBe('auto');
   });
 
-  it('shows who is signed in, and signs out from the profile menu', async () => {
+  /** Open the profile menu at the foot of the sidebar and return its items by their text. */
+  async function profileItems(fixture: ComponentFixture<unknown>, element: HTMLElement) {
+    (element.querySelector('.side .account app-profile-menu button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    const items = [...document.querySelectorAll<HTMLButtonElement>('.profile .menu-item')];
+    return new Map(items.map((item) => [item.textContent?.trim() ?? '', item]));
+  }
+
+  it('shows who is signed in at the foot of the sidebar, not in the header', async () => {
+    const { fixture, element } = await render(fakeApi(answers));
+    expect(element.querySelector('.bar app-profile-menu')).toBeNull();
+    const entry = element.querySelector(
+      '.side .account app-profile-menu button',
+    ) as HTMLButtonElement;
+    expect(entry.querySelector('.avatar')?.textContent?.trim()).toBe('AL');
+    expect(entry.querySelector('.who-name')?.textContent?.trim()).toBe('Ann Lee');
+    expect(entry.getAttribute('aria-label')).toBe('Account: Ann Lee');
+    // It is the last thing in the sidebar, after the conversation list.
+    expect(element.querySelector('.side')?.lastElementChild?.classList.contains('account')).toBe(
+      true,
+    );
+
+    const items = await profileItems(fixture, element);
+    expect(document.querySelector('.profile .email')?.textContent).toBe('ann@example.org');
+    expect([...items.keys()]).toEqual(['Settings', 'Usage', 'Log out']);
+  });
+
+  it('offers the admin console in the profile menu to admins only', async () => {
+    const api = fakeApi(answers);
+    api.me.mockResolvedValue(userFixture({ role: 'admin' }));
+    const { fixture, element } = await render(api);
+    const items = await profileItems(fixture, element);
+    expect([...items.keys()]).toEqual(['Settings', 'Usage', 'Admin', 'Log out']);
+    expect(document.querySelector('.profile .role')?.textContent?.trim()).toBe('Administrator');
+  });
+
+  it.each([
+    ['Settings', '/account?tab=preferences'],
+    ['Usage', '/account?tab=usage'],
+  ])('opens %s from the profile menu', async (label, url) => {
+    const { fixture, element } = await render(fakeApi(answers));
+    (await profileItems(fixture, element)).get(label)!.click();
+    await vi.waitFor(async () => {
+      await fixture.whenStable();
+      expect(address()).toBe(url);
+    });
+  });
+
+  it('closes a menu in the phone drawer with Escape, and the drawer only with the next', async () => {
+    // At phone width the sidebar is a drawer. The test browser has no matchMedia of its own.
+    const view = window as { matchMedia?: unknown };
+    view.matchMedia = () => ({ matches: true });
+    try {
+      const { fixture, element } = await render(fakeApi(answers));
+      (element.querySelector('.menu-toggle') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      const drawer = element.querySelector('.side')!;
+      expect(drawer.classList.contains('open')).toBe(true);
+
+      const items = await profileItems(fixture, element);
+      // The menu handles the key itself, which marks it as dealt with. It reads the key's
+      // code, as the CDK does.
+      const escape = { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true };
+      items.get('Settings')!.dispatchEvent(new KeyboardEvent('keydown', escape));
+      await fixture.whenStable();
+      expect(document.querySelector('.profile.menu')).toBeNull();
+      expect(drawer.classList.contains('open')).toBe(true);
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await fixture.whenStable();
+      expect(drawer.classList.contains('open')).toBe(false);
+    } finally {
+      delete view.matchMedia;
+    }
+  });
+
+  it('logs out from the profile menu', async () => {
     const api = fakeApi(answers);
     const { fixture, element } = await render(api);
-    const avatar = element.querySelector('app-profile-menu button') as HTMLButtonElement;
-    expect(avatar.textContent?.trim()).toBe('AL');
-    expect(avatar.getAttribute('aria-label')).toBe('Account: Ann Lee');
-    avatar.click();
-    await fixture.whenStable();
-    expect(document.querySelector('.profile .email')?.textContent).toBe('ann@example.org');
-    const signOut = [...document.querySelectorAll<HTMLButtonElement>('.profile .menu-item')].find(
-      (item) => item.textContent?.trim() === 'Sign out',
-    )!;
-    signOut.click();
+    (await profileItems(fixture, element)).get('Log out')!.click();
     await vi.waitFor(async () => {
       await fixture.whenStable();
       expect(address()).toBe('/login');
@@ -681,6 +773,12 @@ describe('ChatPage', () => {
       expect(element.querySelector('.side .rail-actions')).not.toBeNull();
       expect(element.querySelector('.side nav')).toBeNull();
       expect(element.querySelector('.side')?.firstElementChild?.firstElementChild).toBe(toggle());
+      // The person's entry stays at the foot of the rail, as the avatar alone.
+      const entry = element.querySelector('.side .account app-profile-menu button')!;
+      expect(entry.classList.contains('avatar-button')).toBe(true);
+      expect(entry.querySelector('.avatar')?.textContent?.trim()).toBe('AL');
+      expect(element.querySelector('.side .who-name')).toBeNull();
+      expect(entry.getAttribute('aria-label')).toBe('Account: Ann Lee');
 
       toggle().click();
       await fixture.whenStable();

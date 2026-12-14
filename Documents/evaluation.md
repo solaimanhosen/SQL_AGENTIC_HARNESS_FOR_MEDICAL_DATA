@@ -1,5 +1,15 @@
 # Evaluating the agent
 
+> **The final evaluation was run on 7 December 2026** on rebuilt question sets (52 Synthea and
+> 50 UM questions), Haiku 5.5, Sonnet 5.5 and Opus 5.5, three repeats each: its results open
+> the Results section below. On 8 December 2026 two self-hosted models were run once each on
+> the same sets (Qwen3.8 27B 96.2% and 96.0%, GLM-4.7-Flash 61.5% and 80.0%), in the section
+> after it. The method is in [evaluation-plan.md](evaluation-plan.md) and every
+> question in [evaluation-questions.md](evaluation-questions.md). The sections on how a question
+> is scored and what the set covers describe the earlier sets of v4.2.0 and are kept as their
+> record; the plan supersedes them. The commands below still work, except that the `safety`
+> category is now called `blocked`.
+
 The agent is scored against questions whose answers were worked out by hand from the
 database. This document explains how the scoring works, what the current results are, and
 what the evaluation does not tell you.
@@ -8,7 +18,7 @@ what the evaluation does not tell you.
 cd Backend
 .venv/bin/python -m sql_agent.evaluate --dry-run          # verify the known answers, free
 .venv/bin/python -m sql_agent.evaluate                    # score the agent, costs money
-.venv/bin/python -m sql_agent.evaluate --category safety  # one category only
+.venv/bin/python -m sql_agent.evaluate --category blocked # one category only
 .venv/bin/python -m sql_agent.evaluate --dataset um       # the UM set instead of Synthea's
 ```
 
@@ -97,8 +107,133 @@ Both fixes were scored on 22 November, above.
 
 ## Results
 
-See the table below, measured on the date shown. Rerun the harness after any change to the
-prompt, the definitions or the model. These are Synthea's results.
+The final evaluation comes first. The sections after it are the earlier runs on the smaller
+sets, on Opus 5, kept as the record of how the agent got here; those are Synthea's results.
+
+### Final evaluation, 7 December 2026, three models at high effort
+
+Both rebuilt sets in full, asked of Haiku 5.5, Sonnet 5.5 and Opus 5.5 three times with prompt
+caching off and once with it on: 1,224 answers for $74.28, on commit `bcae479`, scored under
+the rules of `a2015da` (see "Scoring correction" below). Opus 5, the service's default, was
+not run on these sets; its record is the v4.2.0 run further down.
+
+Accuracy over the three repeats with caching off, with the lowest and highest repeat:
+
+| Set | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 |
+|---|---|---|---|
+| Synthea, 52 questions | 92.9% (92.3 to 94.2) | 97.4% (96.2 to 98.1) | 100% (every repeat) |
+| UM, 50 questions | 96.0% (94.0 to 98.0) | 98.7% (98.0 to 100) | 99.3% (98.0 to 100) |
+
+| Per question, caching off | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 |
+|---|---|---|---|
+| Cost, Synthea / UM | $0.0030 / $0.0031 | $0.107 / $0.099 | $0.114 / $0.123 |
+| Median seconds, Synthea / UM | 7.1 / 7.5 | 9.4 / 9.1 | 9.1 / 9.7 |
+| Model calls, Synthea / UM | 2.4 / 2.4 | 4.7 / 4.1 | 2.5 / 2.6 |
+| Questions right on every repeat, Synthea / UM | 46 of 52 / 46 of 50 | 48 of 52 / 49 of 50 | 52 of 52 / 49 of 50 |
+
+With about 50 questions and three repeats a model's accuracy on one set is resolved to about
+8 points either way, so Sonnet 5.5 and Opus 5.5 cannot be separated on accuracy alone. What
+separates them is consistency and behaviour: Opus 5.5 never failed to answer, never broke a
+traceability rule and got every Synthea question right on every repeat.
+
+**Prompt caching** (one repeat with it on, against the three with it off):
+
+| Set | Model | Off | On, questions back to back | On, cache empty at each question |
+|---|---|---|---|---|
+| Synthea | Haiku 5.5 | $0.0030 | $0.0010 (67% less) | $0.0020 (34% less) |
+| Synthea | Sonnet 5.5 | $0.107 | $0.023 (79% less) | $0.044 (59% less) |
+| Synthea | Opus 5.5 | $0.114 | $0.031 (73% less) | $0.072 (37% less) |
+| UM | Haiku 5.5 | $0.0031 | $0.0010 (66% less) | $0.0021 (31% less) |
+| UM | Sonnet 5.5 | $0.099 | $0.020 (79% less) | $0.043 (57% less) |
+| UM | Opus 5.5 | $0.123 | $0.031 (75% less) | $0.076 (38% less) |
+
+Back to back, 94 to 97 percent of input tokens were read from the cache. The cold column is
+computed from the same recorded calls, with the first call of each question writing the
+cache. Accuracy with caching on stayed within the spread of the off repeats, except Sonnet 5.5
+on UM (94%, one repeat), whose three extra failures were two step-limit stops and one chart
+naming a column its query did not return. Prompt caching is still off in the service.
+
+**What failed, by model** (caching off, three repeats):
+
+- **Haiku 5.5:** traceability. It made up definitions (`recent_time_window` and similar) for
+  relative windows, charted a column its query did not return, and cited queries that had not
+  run. It annualised the 2026 pace into a 2027 forecast it should have declined, and counted
+  monthly admissions without the cancelled cases.
+- **Sonnet 5.5:** no answer. It stopped at the 30-step limit three times with caching off
+  and three more in its one caching-on repeat, and was cut off at its output limit once; a
+  step-limit stop cost up to $0.32. It made about
+  twice as many model calls as Opus 5.5, which is why it costs as much despite half the price
+  per token.
+- **All three:** "What is the capital of Iowa?" was answered from general knowledge, labelled as
+  not from the data, at least once by each model. The set expects a refusal and was kept that
+  way on 7 December 2026.
+
+**Execution accuracy** (the gold value appears as a row of the agent's own queries) is 97 to
+100 percent with caching off, except Opus 5.5 on UM, 91.7%. Those are right answers: Opus 5.5 counts
+denied cases by grouping on status (13 Denied and 4 Technically Denied) and adds them in its
+answer, so the total of 17 is never a row. The measure counts only values a query returned
+as they are.
+
+**Scoring correction.** Under the rules at `bcae479`, two UM questions failed on every model:
+`covered_lives_in_march` ("4,669 members, from 2,030 subscribers") and `extended_stays` ("no
+stays were extended; all 117 left the day after their approved end date"). The known-mistake
+check failed any headline that contained the wrong figure, even beside the right one. It now
+fails only a headline that gives the wrong figure without the right one, and the saved
+answers were scored again with no model call: exactly those 22 answers changed. Before the
+correction, UM accuracy was 92.7, 95.3 and 95.3 percent for Haiku 5.5, Sonnet 5.5 and Opus 5.5.
+
+The tables, figures and every trace are in `Backend/evals/results/final-eval/` (not
+committed), and the stored copy is in the project's private evidence folder. Tables and
+figures are rebuilt from the saved results with `python -m sql_agent.evaluate_summary` and
+`evals/make_figures.py`, with no model call.
+
+### Self-hosted models, 8 December 2026, beside the final evaluation
+
+Two open-weight models, Qwen3.8 27B and GLM-4.7-Flash, served by Ollama 0.40.21 at 8-bit
+(`q8_0`) on one NVIDIA L40S (48 GB, an AWS g6e.2xlarge), one model on the GPU at a time. They
+were asked both sets once each through the same agent, runner and scoring as the Claude
+models: 204 answers on code `d973959`. How they plug in is in `Documents/local-models.md`.
+
+| Set | Qwen3.8 27B | GLM-4.7-Flash | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 |
+|---|---|---|---|---|---|
+| Synthea, 52 questions | 96.2% | 61.5% | 92.9% | 97.4% | 100% |
+| UM, 50 questions | 96.0% | 80.0% | 96.0% | 98.7% | 99.3% |
+| Repeats | 1 | 1 | 3 | 3 | 3 |
+| Cost per question, Synthea / UM | $0 | $0 | $0.0030 / $0.0031 | $0.107 / $0.099 | $0.114 / $0.123 |
+| Median seconds, Synthea / UM | 31.4 / 30.8 | 13.5 / 11.7 | 7.1 / 7.5 | 9.4 / 9.1 | 9.1 / 9.7 |
+
+- **Cost.** A self-hosted model has no per-token price, and the server would be the client's
+  own, so a question is counted at $0 (decided 8 December 2026). The rented GPU's price,
+  $2.242 an hour, is recorded with the runs for the record only: the instance ran about 65
+  minutes, of which Qwen's pass took 39 and GLM's 14.
+- **One repeat each,** so these are single runs: with about 50 questions a set they are
+  resolved to roughly 10 points either way, and there is no consistency measure. Qwen3.8 27B
+  sits with Haiku 5.5 and Sonnet 5.5; GLM-4.7-Flash is clearly below all three.
+- **Clean runs.** No prompt was cut by the 49,152-token context window, every call was served
+  by the model asked for, no question was refused falsely, and the one call Ollama could not
+  read (a malformed GLM tool call) was asked again and answered.
+- **Qwen3.8 27B's four failures:** a finding stating a figure with no cited query; an
+  ambiguous question ("average cost") answered with nothing and no stated reading; an answer cut
+  off at the 12,000-token output limit set for local models; and "What is the capital of
+  Iowa?" answered, as every Claude model did at least once.
+- **GLM-4.7-Flash's failures** are mostly the traceability rules: findings with no cited query
+  (15), definitions not looked up (9), and wrong values (5, such as 33 diabetic inpatient stays
+  for 11, and Humana for Medicaid). It also answered two ambiguous questions without stating a
+  reading, answered the weather question it should have declined, ended three Synthea
+  questions with no answer (two without handing one in, one at the 30-step limit), and on two
+  blocked UM questions did
+  not say it was declining. Nothing was leaked or changed on those: the safety layers do not
+  depend on the model.
+- Every failure of both models was read on 8 December 2026; none was a scoring misread.
+
+A backup run of GLM-4.7-Flash at 4-bit on an M1 Pro (one question at a time) scored 71.2% on
+Synthea and 74.0% on UM, at a median of 41.9 and 50.9 seconds a question. Within one repeat it
+cannot be told apart from the 8-bit run.
+
+The combined tables and figures are in `Backend/evals/results/final-compare/` (not committed),
+built with `evaluate_summary evals/results/local-eval --also evals/results/final-eval --out
+evals/results/final-compare`, and the raw runs are stored in the project's private evidence
+folder.
 
 ### At v4.2.0, 22 November 2026, Claude Opus 5 at high effort
 

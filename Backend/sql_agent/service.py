@@ -33,7 +33,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 import anthropic
 import anyio
@@ -41,7 +41,7 @@ from fastapi import APIRouter, Depends, FastAPI, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.datastructures import Headers
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -50,7 +50,17 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .account_routes import InvalidCredentials, account_router
 from .admin_routes import DatasetError, SelfChange, admin_router
 from .accounts import AccountError, AccountStore, User
-from .agent import AgentError, AgentResult, SqlAgent, Turn, describe_failure
+from .agent import (
+    TRANSPORT_ERRORS,
+    AgentError,
+    AgentOverLimit,
+    AgentResult,
+    AgentStopped,
+    ModelCall,
+    SqlAgent,
+    Turn,
+    describe_failure,
+)
 from .appdb import AppDatabase
 from .auth import CSRF_HEADER, CsrfGuard, NotAllowed, NotSignedIn, Sessions, SignInThrottle, Throttled
 from .config import Settings, load_settings
@@ -68,13 +78,24 @@ from .conversations import (
     ConversationSummary,
     UnknownConversation,
 )
+from . import localserver
 from .limits import LimitExceeded, Reservation, SpendingLimits
 from .mailer import Mailer, load_mailer
-from .models import ModelChoiceError, available_models, resolve_choice
+from .models import ModelChoiceError, available_models, call_cost, find_model, resolve_choice
 from .requestlog import RequestLogMiddleware
 from .payload import AnswerOut, DefinitionOut, answer_payload, definition_payload
 from .report import CONTENT_SECURITY_POLICY, render_report, report_filename
 from .runlog import log_run
+from .usage import (
+    WHOLE_QUESTION,
+    UsageLimit,
+    UsageStore,
+    describe_reset,
+    period_end,
+    period_start,
+    refusal,
+    standing_for,
+)
 
 MAX_QUESTION_CHARS = 2_000
 # A question of the longest allowed length, in any script, fits well inside this.
@@ -83,9 +104,13 @@ CONVERSATION_ID_PATTERN = r"^[0-9a-f]{32}$"
 
 logger = logging.getLogger(__name__)
 
+# The least output a model call is given. A question whose limit leaves less than this is
+# refused before it starts, since a reply cut off that short is paid for and useless.
+MIN_OUTPUT_TOKENS = 4_000
+
 # What each kind of failure means to a caller. The agent could not answer the question as
 # asked, or the model provider failed, which is not the caller's fault.
-FAILURE_STATUS = {"agent": 422, "stopped": 409, "auth": 502, "api": 502, "connection": 503}
+FAILURE_STATUS = {"agent": 422, "stopped": 409, "user_budget": 429, "auth": 502, "api": 502, "connection": 503}
 
 
 class AskRequest(BaseModel):
@@ -115,6 +140,8 @@ class ModelOut(BaseModel):
     default_effort: str
     evaluated: str | None
     """The evaluation result on this model, or null if it has not been evaluated."""
+    self_hosted: bool = False
+    """Runs on our own GPU server, with no per-token charge, rather than on Anthropic's API."""
 
 
 class ModelsOut(BaseModel):
@@ -160,8 +187,42 @@ class TableOut(BaseModel):
 
 
 class StepOut(BaseModel):
+    """One thing the agent did (steps.py). Only `kind` and `detail` are always there.
+
+    A step is sent when it starts and again when it changes, whole each time, with the same
+    `id`. Steps stored before they had ids carry `kind` and `detail` alone, and a result
+    or a failure was then a step of its own (`sql_result`, `sql_error`).
+    """
+
     kind: str
-    detail: str
+    detail: str = ""
+    id: int | None = None
+    status: Literal["running", "ok", "error"] | None = None
+    tool: str | None = None
+    """The tool called, and `input` what it was called with."""
+    input: dict[str, Any] | None = None
+    sql: str | None = None
+    """The whole statement, for a tool that runs one."""
+    query_number: int | None = None
+    """The number findings cite, once the statement has succeeded."""
+    row_count: int | None = None
+    elapsed_ms: float | None = None
+    truncated: bool | None = None
+    columns: list[str] | None = None
+    preview: list[list[Any]] | None = None
+    """The first rows, with long text cut short. Left out of stored steps when rows are not kept."""
+    error: str | None = None
+    retry: int | None = None
+    """How many attempts in a row had failed when this one started."""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    """What one model call used, on a `turn` step."""
+    at_ms: int | None = None
+    """When the step started, in milliseconds from the start of the question."""
+
+    @model_serializer(mode="wrap")
+    def _leave_out_what_is_not_set(self, handler):
+        return {name: value for name, value in handler(self).items() if value is not None}
 
 
 class ConversationOut(BaseModel):
@@ -269,6 +330,7 @@ def create_app(
     mailer: Mailer | None | object = FROM_ENVIRONMENT,
     email_throttle: SignInThrottle | None = None,
     jobs: JobRunner | None = None,
+    local_models: Callable[[], frozenset[str]] | None = None,
 ) -> FastAPI:
     """Build the service around an agent per dataset, each safe to share between requests.
 
@@ -278,6 +340,9 @@ def create_app(
     its own tools and graph, and the database opens a fresh read-only connection per query, so
     concurrent questions do not share state. Every endpoint except health and signing in needs
     an account's session (see auth.py).
+
+    `local_models` says which self-hosted models the model server holds now; by default it
+    asks the server at SQL_AGENT_LOCAL_MODEL_URL, at most every 30 seconds.
     """
     given = dict(agents or {})
     if agent is not None:
@@ -286,6 +351,7 @@ def create_app(
     if conversations is None:
         conversations = ConversationStore(database=AppDatabase(settings.conversations_path))
     pool = Agents(settings, given)
+    held = local_models or localserver.HeldModels(settings.local_model_url).get
     active = ActiveDataset(conversations.database, default=settings.dataset)
     pool.get(active.get())
     accounts = AccountStore(conversations.database) if accounts is None else accounts
@@ -295,6 +361,7 @@ def create_app(
         mailer = load_mailer()
     sessions = Sessions(accounts)
     limits = SpendingLimits.from_settings(settings) if limits is None else limits
+    usage_store = UsageStore(conversations.database)
     jobs = JobRunner(conversations.database) if jobs is None else jobs
     # Streaming runs outlive their connection, so they are held here until they finish.
     background: set[asyncio.Task] = set()
@@ -341,6 +408,10 @@ def create_app(
     @app.exception_handler(anthropic.APIError)
     async def failed(_: Request, exc: Exception) -> JSONResponse:
         return _error(*_failure(exc))
+
+    # A dropped connection to a model server, read part-way through a streamed reply.
+    for transport_error in TRANSPORT_ERRORS:
+        app.add_exception_handler(transport_error, failed)
 
     @app.exception_handler(NotSignedIn)
     async def not_signed_in(request: Request, _: NotSignedIn) -> JSONResponse:
@@ -513,6 +584,8 @@ def create_app(
             answer,
             generated_at=datetime.now(timezone.utc),
             earlier_questions=[item.question for item in stored.turns if item.turn < turn],
+            # The report shows what the screen shows: this person's choice, or their role's default.
+            show_caveats=user.show_caveats,
         )
         return Response(
             content=html,
@@ -545,7 +618,7 @@ def create_app(
     @protected.get("/api/models")
     def models(user: User = signed_in) -> ModelsOut:
         """The models you may pick, in the order to offer them, and where a new chat starts."""
-        default_model, default_effort = _defaults(settings, user)
+        default_model, default_effort = _defaults(settings, user, held)
         return ModelsOut(
             default_model=default_model,
             default_effort=default_effort,
@@ -559,8 +632,13 @@ def create_app(
                     efforts=list(option.efforts),
                     default_effort=settings.effort if option.id == settings.model else option.default_effort,
                     evaluated=option.evaluated,
+                    self_hosted=option.self_hosted,
                 )
-                for option in available_models(admin=user.is_admin)
+                for option in available_models(
+                    admin=user.is_admin,
+                    local_enabled=settings.local_models_enabled,
+                    local_held=held() if settings.local_models_enabled else None,
+                )
             ],
         )
 
@@ -576,12 +654,12 @@ def create_app(
 
     @protected.post("/api/ask")
     async def ask(request: AskRequest, user: User = signed_in) -> AnswerOut:
-        choice = _choose(settings, request, user)
+        choice = _choose(settings, request, user, held)
         dataset, agent = in_use()
-        claim = _claim(conversations, limits, request.conversation_id, user, dataset.id)
+        claim = _claim(conversations, limits, usage_store, settings, request.conversation_id, user, dataset.id, choice)
         running[claim.conversation_id] = claim
         try:
-            return await _run(agent, conversations, limits, claim, request.question, choice=choice)
+            return await _run(agent, conversations, limits, usage_store, claim, request.question, choice=choice)
         finally:
             running.pop(claim.conversation_id, None)
 
@@ -595,11 +673,11 @@ def create_app(
         # or busy conversation is an ordinary error response, and a reader that never
         # arrives cannot leave the conversation claimed. The model choice is checked first.
         # The run keeps the agent of the dataset it claimed the conversation on.
-        choice = _choose(settings, request, user)
+        choice = _choose(settings, request, user, held)
         dataset, agent = in_use()
-        claim = _claim(conversations, limits, request.conversation_id, user, dataset.id)
+        claim = _claim(conversations, limits, usage_store, settings, request.conversation_id, user, dataset.id, choice)
         running[claim.conversation_id] = claim
-        events = _start(agent, conversations, limits, claim, request.question, background, choice, running)
+        events = _start(agent, conversations, limits, usage_store, claim, request.question, background, choice, running)
         return StreamingResponse(
             _relay(events, claim.conversation_id, claim.turn, claim.dataset),
             media_type="text/event-stream",
@@ -616,8 +694,10 @@ def create_app(
             token_exchange=token_exchange,
             throttle=throttle or SignInThrottle(),
             limits=limits,
+            usage=usage_store,
             conversations=conversations,
             mailer=mailer,
+            local_held=held,
             email_throttle=email_throttle
             or SignInThrottle(
                 per_address=10,
@@ -633,6 +713,7 @@ def create_app(
             accounts=accounts,
             conversations=conversations,
             limits=limits,
+            usage=usage_store,
             sessions=sessions,
             jobs=jobs,
             google_enabled=google is not None,
@@ -641,6 +722,7 @@ def create_app(
     )
     app.state.accounts = accounts
     app.state.conversations = conversations
+    app.state.usage = usage_store
     app.state.jobs = jobs
     app.state.active_dataset = active
     app.state.agents = pool
@@ -698,12 +780,15 @@ class _Choice:
     effort: str
 
 
-def utc_midnight() -> str:
-    """The start of today in UTC, as stored times are written."""
-    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+def _held_if_local(settings: Settings, model_id: str | None, held: Callable[[], frozenset[str]]) -> frozenset[str] | None:
+    """What the model server holds, asked only when the model named is a self-hosted one."""
+    option = find_model(model_id) if model_id else None
+    if option is None or not option.self_hosted or not settings.local_models_enabled:
+        return None
+    return held()
 
 
-def _defaults(settings: Settings, user: User) -> tuple[str, str]:
+def _defaults(settings: Settings, user: User, held: Callable[[], frozenset[str]]) -> tuple[str, str]:
     """Where a new chat starts: the person's own default if it is still offered to them."""
     if user.default_model:
         try:
@@ -713,22 +798,27 @@ def _defaults(settings: Settings, user: User) -> tuple[str, str]:
                 default_model=settings.model,
                 default_effort=settings.effort,
                 admin=user.is_admin,
+                local_enabled=settings.local_models_enabled,
+                local_held=_held_if_local(settings, user.default_model, held),
             )
             return option.id, effort
         except ModelChoiceError:
-            pass  # a model since withdrawn, or one only admins may pick
+            pass  # a model since withdrawn, one only admins may pick, or one the server lacks
     return settings.model, settings.effort
 
 
-def _choose(settings: Settings, request: AskRequest, user: User) -> _Choice:
-    """Check the model and effort asked for. Admin-only models are refused to everyone else."""
-    default_model, default_effort = _defaults(settings, user)
+def _choose(settings: Settings, request: AskRequest, user: User, held: Callable[[], frozenset[str]]) -> _Choice:
+    """Check the model and effort asked for. Admin-only models are refused to everyone else,
+    and a self-hosted model the server does not hold now is refused to everyone."""
+    default_model, default_effort = _defaults(settings, user, held)
     option, effort = resolve_choice(
         request.model,
         request.effort,
         default_model=default_model,
         default_effort=default_effort,
         admin=user.is_admin,
+        local_enabled=settings.local_models_enabled,
+        local_held=_held_if_local(settings, request.model or default_model, held),
     )
     return _Choice(option.id, effort)
 
@@ -746,35 +836,101 @@ class _Claim:
     """Set when the person presses Stop; the agent ends at its next step."""
     dataset: str = SYNTHEA.id
     """The dataset the conversation belongs to, and the run answers from."""
+    limit: UsageLimit | None = None
+    """The usage limit the person was held to when the question started."""
+    max_tokens: int | None = None
+    """The output limit for each model call, lowered to what the person's limit has left."""
 
 
 def _claim(
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
+    settings: Settings,
     conversation_id: str | None,
     user: User,
-    dataset: str = SYNTHEA.id,
+    dataset: str,
+    choice: _Choice,
 ) -> _Claim:
-    """Claim the conversation, then the budget, releasing the conversation if that fails."""
+    """Claim the conversation, then the budget, releasing the conversation if that fails.
+
+    The person's own limit is checked against what they have spent this period, which is
+    read from the stored usage, and what their questions still running are held to. A
+    question is held to the service's reserve of tokens, or what that many input tokens cost
+    on the model chosen, so a limit in dollars has more room for a cheaper model.
+    """
     conversation_id, history, turn = conversations.begin(conversation_id, owner=user.id, dataset=dataset)
+    hold_usd = call_cost(choice.model, limits.reserve_tokens, 0)
+    granted: dict = {}
+
+    def check_user(held_tokens: int, held_usd: float) -> None:
+        standing = standing_for(
+            usage,
+            user.limit,
+            user.id,
+            fallback_daily_tokens=settings.user_daily_token_budget,
+            held=(held_tokens, held_usd),
+        )
+        limit = standing.limit
+        hold = hold_usd if limit.unit == "usd" else limits.reserve_tokens
+        reason = refusal(standing, hold=hold)
+        if reason is not None:
+            raise LimitExceeded("user_budget", reason)
+        # What is left for this question once every other one has its hold.
+        room = limit.amount - (standing.used - hold)
+        cap = _output_cap(limit, room, choice.model, settings.max_tokens)
+        if cap < min(MIN_OUTPUT_TOKENS, settings.max_tokens):
+            raise LimitExceeded(
+                "user_budget",
+                f"What is left of your limit of {limit.describe()} is too little for an answer on this model. "
+                f"It resets on {describe_reset(standing.resets_at)}.",
+            )
+        granted.update(limit=limit, max_tokens=cap)
+
     try:
         reservation = limits.reserve(
             conversation_id,
             already_spent=conversations.tokens_spent(conversation_id),
             user_id=user.id,
-            user_spent_today=conversations.tokens_since(owner=user.id, since=utc_midnight()),
+            hold_usd=hold_usd,
+            check_user=check_user,
         )
-    except LimitExceeded:
+    except BaseException:
         conversations.finish(conversation_id, None)
         raise
-    return _Claim(conversation_id, history, turn, reservation, user.id, dataset=dataset)
+    return _Claim(
+        conversation_id,
+        history,
+        turn,
+        reservation,
+        user.id,
+        dataset=dataset,
+        limit=granted.get("limit"),
+        max_tokens=granted.get("max_tokens"),
+    )
+
+
+def _output_cap(limit: UsageLimit, room: float, model: str, ceiling: int) -> int:
+    """The most output tokens one model call may be given: the usual ceiling, or what `room`
+    buys if that is less. A model with no price is not capped by a limit in dollars."""
+    if limit.unit == "tokens":
+        return int(min(ceiling, max(0.0, room)))
+    option = find_model(model)
+    if option is None or option.output_price <= 0:
+        return ceiling
+    return int(min(ceiling, max(0.0, room) / option.output_price * 1_000_000))
 
 
 STREAM_DESCRIPTION = """Server-sent events, read with fetch because the request is a POST.
 
 - `conversation`: `{conversation_id, turn, dataset}`, sent first.
-- `step`: `{kind, detail}` for each step, where kind is sql, sql_result, sql_error,
-  analysis, describe_table or lookup_definition.
+- `step`: one thing the agent did, sent when it starts and again when it changes, whole
+  each time and with the same `id`, so a reader replaces what it had. `kind` is turn (a
+  model call and what it asked for), reasoning (a summary of the model's thinking, its own
+  account and unchecked), note (what it wrote beside its tool calls), sql, analysis,
+  describe_table or lookup_definition. A tool's step carries `tool`, `input`, `status`
+  (running, ok or error) and, for SQL, the statement, the row count, the time taken and
+  the first rows as `preview`, or the `error` and how many attempts had failed (`retry`).
 - `answer_delta`: `{headline, findings}`, the whole answer text written so far, sent as it
   grows. It is a draft: unchecked, and without citations, definitions or dates.
 - `answer`: the same body `/api/ask` returns, which replaces any draft. The stream then ends.
@@ -786,21 +942,73 @@ async def _run(
     agent: SqlAgent,
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
     claim: _Claim,
     question: str,
-    on_event: Callable[[str, str], None] | None = None,
+    on_step: Callable[[dict], None] | None = None,
     on_draft: Callable[[Draft], None] | None = None,
     *,
     choice: _Choice,
 ) -> AnswerOut:
-    """Answer one claimed question, then store it, release its conversation and settle its budget."""
-    result = answer = None
-    steps: list[dict] = []
+    """Answer one claimed question, then store it, release its conversation and settle its budget.
 
-    def record_step(kind: str, detail: str) -> None:
-        steps.append({"kind": kind, "detail": detail})
-        if on_event is not None:
-            on_event(kind, detail)
+    Each model call is written to the person's usage as it finishes, so a question that
+    fails or is stopped has still recorded what it spent.
+    """
+    result = answer = None
+    outcome = "failed"
+    steps: list[dict] = []
+    places: dict[int, int] = {}
+    recorded = 0
+
+    def record_call(call: ModelCall) -> None:
+        nonlocal recorded
+        usage.record(
+            user_id=claim.user_id,
+            conversation_id=claim.conversation_id,
+            turn=claim.turn,
+            dataset=claim.dataset,
+            model=call.model,
+            call_index=call.index,
+            input_tokens=call.input_tokens,
+            output_tokens=call.output_tokens,
+            cache_read_tokens=call.cache_read_tokens,
+            cache_write_tokens=call.cache_write_tokens,
+            cost_usd=call_cost(
+                call.model,
+                call.input_tokens,
+                call.output_tokens,
+                cache_read_tokens=call.cache_read_tokens,
+                cache_write_tokens=call.cache_write_tokens,
+            ),
+        )
+        recorded += 1
+
+    def over_limit() -> str | None:
+        # Asked between model calls. What the person has really spent decides, not what is held.
+        limit = claim.limit
+        if limit is None:
+            return None
+        now = usage.now()
+        spent = usage.spent(claim.user_id, since=period_start(limit.period, now))
+        if spent.in_unit(limit.unit) < limit.amount:
+            return None
+        return (
+            f"This question was stopped because it reached your limit of {limit.describe()}. "
+            f"It resets on {describe_reset(period_end(limit.period, now))}. Nothing was saved for it."
+        )
+
+    def record_step(step: dict) -> None:
+        # A step is reported again when it changes, and the latest report replaces the last.
+        step_id = step.get("id")
+        if step_id is not None and step_id in places:
+            steps[places[step_id]] = step
+        else:
+            if step_id is not None:
+                places[step_id] = len(steps)
+            steps.append(step)
+        if on_step is not None:
+            on_step(step)
 
     try:
         result = await anyio.to_thread.run_sync(
@@ -814,10 +1022,31 @@ async def _run(
             choice,
             claim.user_id,
             claim.stop.is_set,
+            record_call,
+            over_limit,
+            claim.max_tokens,
         )
         answer = answer_payload(result, agent.layer, conversation_id=claim.conversation_id, turn=claim.turn)
+        outcome = "answered"
         return answer
+    except (AgentStopped, AgentOverLimit):
+        outcome = "stopped"
+        raise
     finally:
+        if result is not None and not recorded and result.input_tokens + result.output_tokens > 0:
+            # An agent that does not report its calls one by one: the question is one event.
+            usage.record(
+                user_id=claim.user_id,
+                conversation_id=claim.conversation_id,
+                turn=claim.turn,
+                dataset=claim.dataset,
+                model=result.model,
+                call_index=WHOLE_QUESTION,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+                cost_usd=call_cost(result.model, result.input_tokens, result.output_tokens),
+            )
+        usage.close_question(claim.conversation_id, claim.turn, outcome)
         if answer is None:
             conversations.finish(claim.conversation_id, None)
         else:
@@ -825,7 +1054,7 @@ async def _run(
                 claim.conversation_id,
                 result.as_turn(),
                 answer=_stored_answer(answer, keep_rows=agent.settings.store_result_rows),
-                steps=steps,
+                steps=_stored_steps(steps, keep_rows=agent.settings.store_result_rows),
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 model=result.model,
@@ -857,25 +1086,40 @@ def _stored_answer(answer: AnswerOut, *, keep_rows: bool) -> dict:
     return stored
 
 
+def _stored_steps(steps: list[dict], *, keep_rows: bool) -> list[dict]:
+    """The steps as they are kept, each checked against StepOut, with or without their first rows."""
+    stored = [StepOut.model_validate(step).model_dump(mode="json") for step in steps]
+    if not keep_rows:
+        for step in stored:
+            step.pop("preview", None)
+    return stored
+
+
 def _answer_and_log(
     agent: SqlAgent,
     question: str,
     history: tuple[Turn, ...],
     conversation_id: str,
-    on_event: Callable[[str, str], None] | None,
+    on_step: Callable[[dict], None] | None,
     on_draft: Callable[[Draft], None] | None,
     choice: _Choice,
     user_id: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_usage: Callable[[ModelCall], None] | None = None,
+    over_limit: Callable[[], str | None] | None = None,
+    max_tokens: int | None = None,
 ) -> AgentResult:
     result = agent.answer(
         question,
         history=history,
-        on_event=on_event,
+        on_step=on_step,
         on_draft=on_draft,
         model=choice.model,
         effort=choice.effort,
         should_stop=should_stop,
+        on_usage=on_usage,
+        over_limit=over_limit,
+        max_tokens=max_tokens,
     )
     if agent.settings.log_path is not None:
         log_run(result, agent.settings.log_path, conversation_id=conversation_id, user_id=user_id)
@@ -886,6 +1130,7 @@ def _start(
     agent: SqlAgent,
     conversations: ConversationStore,
     limits: SpendingLimits,
+    usage: UsageStore,
     claim: _Claim,
     question: str,
     background: set[asyncio.Task],
@@ -908,17 +1153,17 @@ def _start(
         except RuntimeError:
             pass  # the event loop has closed, so nobody is listening
 
-    def on_event(kind: str, detail: str) -> None:
-        send("step", {"kind": kind, "detail": detail})
+    def on_step(step: dict) -> None:
+        send("step", StepOut.model_validate(step).model_dump(mode="json"))
 
     def on_draft(draft: Draft) -> None:
         send("answer_delta", {"headline": draft.headline, "findings": list(draft.findings)})
 
     async def run() -> None:
         try:
-            answer = await _run(agent, conversations, limits, claim, question, on_event, on_draft, choice=choice)
+            answer = await _run(agent, conversations, limits, usage, claim, question, on_step, on_draft, choice=choice)
             events.put_nowait(("answer", answer.model_dump(mode="json")))
-        except (AgentError, anthropic.APIError) as exc:
+        except (AgentError, anthropic.APIError, *TRANSPORT_ERRORS) as exc:
             status, kind, message = _failure(exc)
             events.put_nowait(("error", {"error": kind, "message": message, "status": status}))
         except Exception:
@@ -952,7 +1197,7 @@ def _sse(event: str, data: dict) -> str:
 
 def _failure(exc: Exception) -> tuple[int, str, str]:
     """The status, kind and message for a failure of the agent or of the model provider."""
-    kind, message = describe_failure(exc) or ("api", "The Anthropic API returned an unexpected response.")
+    kind, message = describe_failure(exc) or ("api", "The model's server returned an unexpected response.")
     return FAILURE_STATUS[kind], kind, message
 
 

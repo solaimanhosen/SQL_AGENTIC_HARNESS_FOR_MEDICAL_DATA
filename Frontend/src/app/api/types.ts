@@ -122,12 +122,54 @@ export interface DatasetInfo {
   as_of: string;
 }
 
+/**
+ * What a step is. `turn` is one model call and what it asked for, `reasoning` a summary of
+ * the model's thinking and `note` what it wrote beside its tool calls. The rest are tool
+ * calls. `sql_result` and `sql_error` are how a result and a failure were recorded before a
+ * step carried its own outcome, and conversations stored then still hold them.
+ */
 export type StepKind =
-  'sql' | 'sql_result' | 'sql_error' | 'analysis' | 'describe_table' | 'lookup_definition';
+  | 'turn'
+  | 'reasoning'
+  | 'note'
+  | 'sql'
+  | 'sql_result'
+  | 'sql_error'
+  | 'analysis'
+  | 'describe_table'
+  | 'lookup_definition';
 
+/**
+ * One thing the agent did. It is sent when it starts and again when it changes, whole each
+ * time and with the same `id`, so the latest replaces the last. Only `kind` and `detail`
+ * are always there: steps stored before they had ids carry nothing else.
+ */
 export interface Step {
   kind: StepKind;
   detail: string;
+  id?: number;
+  status?: 'running' | 'ok' | 'error';
+  /** The tool called, and what it was called with. */
+  tool?: string;
+  input?: Record<string, unknown>;
+  /** The whole statement, for a tool that runs one. */
+  sql?: string;
+  /** The number findings cite, once the statement has succeeded. */
+  query_number?: number;
+  row_count?: number;
+  elapsed_ms?: number;
+  truncated?: boolean;
+  columns?: string[];
+  /** The first rows, with long text cut short. */
+  preview?: unknown[][];
+  error?: string;
+  /** How many attempts in a row had failed when this one started. */
+  retry?: number;
+  /** What one model call used, on a `turn` step. */
+  input_tokens?: number;
+  output_tokens?: number;
+  /** When the step started, in milliseconds from the start of the question. */
+  at_ms?: number;
 }
 
 /** A stored conversation as the sidebar lists it. */
@@ -161,6 +203,12 @@ export interface AuthUser {
   email_verified: boolean;
   default_model: string | null;
   default_effort: Effort | null;
+  /**
+   * Whether answers show their assumptions and caveats, and with them the definitions used and
+   * the SQL panel: this person's own choice, or their role's default until they make one
+   * (shown to an admin, not to a user).
+   */
+  show_caveats: boolean;
 }
 
 /** What the account page may change. Fields left out stay as they are. */
@@ -169,6 +217,8 @@ export interface AccountChanges {
   /** null clears the default, so new chats start on the service's. */
   default_model?: string | null;
   default_effort?: Effort | null;
+  /** null hands the choice back to the role's default. */
+  show_caveats?: boolean | null;
 }
 
 /** One signed-in browser or device. */
@@ -193,10 +243,35 @@ export interface ModelUsage {
 }
 
 /** What the signed-in person has spent: today against their budget, this month by model. */
-export interface MyUsage {
-  day: string;
-  today_tokens: number;
-  daily_budget: number | null;
+export type LimitUnit = 'usd' | 'tokens';
+export type LimitPeriod = 'day' | 'week' | 'month';
+
+/** An amount of US dollars or model tokens per calendar day, week (from Monday) or month, in UTC. */
+export interface UsageLimit {
+  unit: LimitUnit;
+  amount: number;
+  period: LimitPeriod;
+}
+
+/** Where a person stands against their limit in the period that is running. */
+export interface UsageStanding {
+  limit: UsageLimit;
+  /** True when the limit is their own, false when they follow the default. */
+  personal_limit: boolean;
+  period_start: string;
+  resets_at: string;
+  /** What finished model calls used, questions that failed or were stopped included. */
+  used_tokens: number;
+  used_cost_usd: number;
+  /** Held for questions still running, on top of the calls they have finished. */
+  held_tokens: number;
+  held_cost_usd: number;
+  /** Used with what is held, and what is left, both in the limit's unit. */
+  used: number;
+  remaining: number;
+}
+
+export interface MyUsage extends UsageStanding {
   month_start: string;
   questions: number;
   input_tokens: number;
@@ -225,6 +300,8 @@ export interface ModelInfo {
   default_effort: Effort;
   /** The evaluation result on this model, or null if it has not been evaluated. */
   evaluated: string | null;
+  /** Runs on our own GPU server, with no per-token charge. Absent from older services. */
+  self_hosted?: boolean;
 }
 
 export interface ModelCatalog {

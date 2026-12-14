@@ -212,3 +212,21 @@ def test_a_line_breaks_at_a_missing_value_and_marks_carry_tooltips():
     assert path.count("M") == 2
     assert svg.count('<circle class="hit"') == 3
     assert "<title>b · v: 2</title>" in svg
+
+
+def test_a_report_shows_definitions_assumptions_and_caveats_unless_they_are_switched_off():
+    shown = render_report(_answer(), generated_at=GENERATED)
+    assert "<h2>Assumptions</h2>" in shown and "Visits are dated by their start." in shown
+    assert "<h2>Caveats</h2>" in shown and "Small counts." in shown
+    assert "<h2>Definitions used</h2>" in shown and "Assumed, not yet confirmed" in shown
+
+    hidden = render_report(_answer(), generated_at=GENERATED, show_caveats=False)
+    assert "Assumptions" not in hidden and "Visits are dated by their start." not in hidden
+    assert "Caveats" not in hidden and "Small counts." not in hidden
+    assert "Definitions used" not in hidden and "Assumed, not yet confirmed" not in hidden
+    assert "Not a shared definition" not in hidden
+    # Nothing else goes with them: the answer, its warnings, and the queries a citation links to.
+    assert "Emergency visits rose over the year." in hidden
+    assert "Query 9 did not run" in hidden and "Chart not drawn" in hidden
+    assert 'href="#q1">Query 1</a>' in hidden and 'id="q1"' in hidden
+    assert "<h2>How the answer was reached</h2>" in hidden

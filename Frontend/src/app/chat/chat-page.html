@@ -87,7 +87,6 @@
     </div>
     <div class="actions">
       <app-theme-toggle />
-      <app-profile-menu />
     </div>
   </header>
 
@@ -130,7 +129,11 @@
 
     @if (!store.opening()) {
       @for (exchange of store.exchanges(); track exchange.id) {
-        <app-exchange-view [exchange]="exchange" (retry)="store.retry($event)" />
+        <app-exchange-view
+          [exchange]="exchange"
+          [showCaveats]="showCaveats()"
+          (retry)="store.retry($event)"
+        />
       }
     }
 
@@ -153,9 +156,7 @@
         (choiceChange)="store.choose($event)"
         (ask)="ask($event)"
       />
-      <p class="note">
-        Synthetic data. Questions and results are sent to the Anthropic API.
-      </p>
+      <p class="note">Synthetic data. Questions and results are sent to the Anthropic API.</p>
     </div>
   </footer>
 </div>

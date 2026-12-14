@@ -5,10 +5,13 @@ import {
   AdminDataset,
   AdminMetrics,
   AdminOverview,
+  AdminSettings,
+  AdminUsage,
   AdminUser,
   JobInfo,
   RunRecord,
 } from '../api/admin-types';
+import { UsageLimit } from '../api/types';
 import { SseParser } from '../api/sse';
 
 /** One event while following a run: a line of output, or the finished record. */
@@ -87,12 +90,17 @@ export class AdminApi {
     return this.api.json('/admin/users', 'GET');
   }
 
-  changeUser(id: string, changes: { role?: 'user' | 'admin'; disabled?: boolean }) {
-    return this.api.json<{ id: string; role: string; disabled: boolean }>(
-      `/admin/users/${encodeURIComponent(id)}`,
-      'PATCH',
-      changes,
-    );
+  /** `limit: null` has the person follow the default limit again. */
+  changeUser(
+    id: string,
+    changes: { role?: 'user' | 'admin'; disabled?: boolean; limit?: UsageLimit | null },
+  ) {
+    return this.api.json<{
+      id: string;
+      role: string;
+      disabled: boolean;
+      limit: UsageLimit | null;
+    }>(`/admin/users/${encodeURIComponent(id)}`, 'PATCH', changes);
   }
 
   resetPassword(id: string): Promise<{ temporary_password: string }> {
@@ -108,11 +116,20 @@ export class AdminApi {
     return this.api.json(`/admin/datasets/${encodeURIComponent(id)}/activate`, 'POST');
   }
 
-  settings(): Promise<{ registration_open: boolean }> {
+  settings(): Promise<AdminSettings> {
     return this.api.json('/admin/settings', 'GET');
   }
 
-  changeSettings(registrationOpen: boolean): Promise<{ registration_open: boolean }> {
-    return this.api.json('/admin/settings', 'PATCH', { registration_open: registrationOpen });
+  /** What is left out is not changed. `usage_limit_default: null` returns to the budget in .env. */
+  changeSettings(changes: {
+    registration_open?: boolean;
+    usage_limit_default?: UsageLimit | null;
+  }): Promise<AdminSettings> {
+    return this.api.json('/admin/settings', 'PATCH', changes);
+  }
+
+  /** Everyone against their limit, and what they used this month. */
+  usage(): Promise<AdminUsage> {
+    return this.api.json('/admin/usage', 'GET');
   }
 }

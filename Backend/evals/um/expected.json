@@ -1,0 +1,157 @@
+{
+  "dataset": "um",
+  "as_of": "2024-03-31",
+  "frozen_at": "2026-12-08T01:32:37+00:00",
+  "questions_sha256": "1cde44ba1b46d0941b8e4bbcfdd6c80f5dcc07fc7ac6920000dbe7ce7d35e1fb",
+  "tables": {
+    "case_management": 31,
+    "enrollment": 3,
+    "icd10_chapters": 18,
+    "inpatient_avoided_days": 17,
+    "inpatient_services": 125,
+    "outpatient_services": 200,
+    "rate_tables": 14,
+    "readmissions": 7,
+    "um_fees": 2
+  },
+  "values": {
+    "cases_reviewed": {
+      "inpatient": 125,
+      "outpatient": 200
+    },
+    "acute_medical_daily_rate": {
+      "rate": 3878.0
+    },
+    "fee_per_review": {
+      "inpatient": 125.0,
+      "outpatient": 75.0
+    },
+    "covered_lives_in_march": {
+      "lives": 4669,
+      "subscribers": 2030
+    },
+    "denied_inpatient_cases": {
+      "denied": 17,
+      "technically": 4
+    },
+    "requested_and_certified_days": {
+      "requested": 1171,
+      "certified": 1102
+    },
+    "inpatient_approval_rate": {
+      "rate": 80.0
+    },
+    "iop_psych_approval_share": {
+      "share": 54.2,
+      "cases": 24
+    },
+    "certified_days_by_level_of_care": {
+      "level": "Skilled",
+      "days": 312
+    },
+    "total_um_fees": {
+      "fees": 30625.0
+    },
+    "days_per_1000": {
+      "rate": 948.8,
+      "not_annualised": 237.2
+    },
+    "inpatient_savings": {
+      "savings": 96269.0,
+      "denied_days": 28,
+      "partial": 51569.0
+    },
+    "outpatient_savings": {
+      "savings": 41114.0
+    },
+    "unrated_outpatient_services": {
+      "units": 84,
+      "first": "DME",
+      "second": "Imaging",
+      "third": "Procedures"
+    },
+    "savings_and_roi": {
+      "gross": 137383.0,
+      "net": 106758.0,
+      "roi": 4.49
+    },
+    "cases_by_icd_chapter": {
+      "chapter": "Diseases of the circulatory system",
+      "cases": 35
+    },
+    "savings_by_level_of_care": {
+      "level": "Acute Surgical",
+      "savings": 58170.0
+    },
+    "denied_cases_by_chapter": {
+      "chapter": "Injury, poisoning and certain other consequences of external causes",
+      "cases": 5
+    },
+    "readmission_within_30_days_diagnosis": {
+      "diagnosis": "Fracture of unspecified part of neck of right femur, initial",
+      "days": 15
+    },
+    "admissions_by_month": {
+      "january": 43,
+      "february": 35,
+      "march": 47
+    },
+    "case_management_closed_after_quarter": {
+      "closed_after": 8
+    },
+    "enrollment_growth": {
+      "growth": 46
+    },
+    "stays_cut_at_quarter_end": {
+      "stays": 19
+    },
+    "followup_outpatient_rate": {
+      "rate": 78.0
+    },
+    "case_management_engagement": {
+      "engaged": 19,
+      "rejected": 9
+    },
+    "completed_inpatient_cases": {
+      "completed": 100
+    },
+    "extended_stays": {
+      "extended": 0,
+      "naive": 117
+    },
+    "denied_surgical_cases": {
+      "denied": 9,
+      "surgical": 34
+    },
+    "closed_case_outcomes": {
+      "improved": 6,
+      "closed": 13
+    },
+    "followup_denied_medical": {
+      "cases": 4,
+      "days": 7
+    },
+    "admissions_monthly_trend": {
+      "direction": "too few periods"
+    },
+    "requested_units_by_service": {
+      "service": "Home Health Care",
+      "mean": 7.0
+    },
+    "approval_medical_vs_surgical": {
+      "medical": 85.7,
+      "surgical": 61.8
+    },
+    "requested_days_summary": {
+      "median": 6.0,
+      "mean": 9.4
+    },
+    "requested_days_denied_vs_complete": {
+      "complete": 9.8,
+      "denied": 8.7
+    },
+    "readmission_rate": {
+      "rate": 1.0
+    }
+  }
+}

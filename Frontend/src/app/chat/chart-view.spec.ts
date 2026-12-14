@@ -69,6 +69,14 @@ describe('ChartView', () => {
     expect(text(element.querySelector('figcaption .cite'))).toBe('Query 3');
   });
 
+  it('names the source query as a label when there is no SQL panel to open', async () => {
+    const { fixture, element } = await render(TWO_GROUPS);
+    fixture.componentRef.setInput('linked', false);
+    await fixture.whenStable();
+    expect(element.querySelector('figcaption button')).toBeNull();
+    expect(text(element.querySelector('figcaption span.cite'))).toBe('Query 3');
+  });
+
   it('reads out every series at one category from the keyboard', async () => {
     const { fixture, element } = await render(MONTHLY);
     const svg = element.querySelector('svg')!;

@@ -10,7 +10,8 @@ statistic exactly as it cites any other result.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import threading
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Annotated, Any, Callable, Literal
 
@@ -21,6 +22,7 @@ from .analytics import AnalysisError, AnalysisResult
 from .db import QueryExecutionError, ReadOnlyDatabase
 from .formatting import format_table
 from .semantic import SemanticLayer
+from .steps import StepRecorder, preview_table
 
 # Tool output goes straight into the model's context, so it is capped.
 MAX_RESULT_CHARS = 6_000
@@ -85,10 +87,47 @@ class ToolBox:
     as_of: date
     on_event: Callable[[str, str], None] | None = None
     queries: list[QueryRecord] = field(default_factory=list)
+    steps: StepRecorder = field(default_factory=StepRecorder)
+    """Each tool call as a step, with what it was asked and what came back."""
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    """Tool calls of one model turn run in parallel threads, so the record is guarded."""
+    _failures_in_a_row: int = 0
 
     def _announce(self, kind: str, detail: str) -> None:
         if self.on_event is not None:
             self.on_event(kind, detail)
+
+    def _begin_query(self, kind: str, tool: str, arguments: dict[str, Any], sql: str, detail: str) -> int:
+        """Start the step of a tool that runs SQL. One that follows a failure is a retry."""
+        with self._lock:
+            retry = self._failures_in_a_row or None
+        return self.steps.begin(
+            kind, detail, status="running", tool=tool, input=arguments, sql=sql.strip(), retry=retry
+        )
+
+    def _record(self, record: QueryRecord) -> QueryRecord:
+        """Add a successful query under the next number. Numbering and adding are one step,
+        or two queries finishing together would be given the same number."""
+        with self._lock:
+            numbered = replace(record, number=self._next_number())
+            self.queries.append(numbered)
+            self._failures_in_a_row = 0
+            return numbered
+
+    def _finish_query(self, step: int, record: QueryRecord, detail: str | None = None) -> None:
+        columns, preview = preview_table(record.columns, record.rows)
+        self.steps.update(
+            step,
+            status="ok",
+            detail=detail,
+            sql=record.sql,
+            query_number=record.number,
+            row_count=record.row_count,
+            elapsed_ms=round(record.elapsed_ms or 0, 1),
+            truncated=record.truncated or None,
+            columns=columns,
+            preview=preview,
+        )
 
     def tools(self) -> list:
         return [
@@ -103,9 +142,13 @@ class ToolBox:
     def _next_number(self) -> int:
         return sum(1 for record in self.queries if record.ok) + 1
 
-    def _fail(self, sql: str, message: str) -> str:
-        self.queries.append(QueryRecord(sql=sql.strip(), error=message))
+    def _fail(self, sql: str, message: str, step: int | None = None) -> str:
+        with self._lock:
+            self.queries.append(QueryRecord(sql=sql.strip(), error=message))
+            self._failures_in_a_row += 1
         self._announce("sql_error", message)
+        if step is not None:
+            self.steps.update(step, status="error", error=message)
         return f"ERROR: {message}"
 
     def _run_sql_tool(self):
@@ -120,17 +163,16 @@ class ToolBox:
             Each successful result is labelled with a query number. Cite those numbers in
             your findings so the reader can trace every figure back to the SQL that ran.
             """
+            step = self._begin_query("sql", "run_sql", {"query": query}, query, query)
             self._announce("sql", query)
             try:
                 result = self.db.run_query(query)
             except Exception as exc:
-                return self._fail(query, f"{type(exc).__name__}: {exc}")
+                return self._fail(query, f"{type(exc).__name__}: {exc}", step)
 
-            number = self._next_number()
-            self.queries.append(
+            record = self._record(
                 QueryRecord(
                     sql=result.sql,
-                    number=number,
                     row_count=result.row_count,
                     elapsed_ms=result.elapsed_ms,
                     truncated=result.truncated,
@@ -138,7 +180,9 @@ class ToolBox:
                     rows=result.rows,
                 )
             )
+            number = record.number
             self._announce("sql_result", f"{result.row_count} rows in {result.elapsed_ms:.0f} ms")
+            self._finish_query(step, record)
 
             header = f"Query {number} | {result.row_count} rows in {result.elapsed_ms:.0f} ms"
             if result.truncated:
@@ -162,6 +206,9 @@ class ToolBox:
             Pass a single table name or several separated by commas. Use this when the
             overview in the instructions does not say enough about a column.
             """
+            step = self.steps.begin(
+                "describe_table", tables, status="running", tool="describe_table", input={"tables": tables}
+            )
             self._announce("describe_table", tables)
             blocks = []
             for name in [part.strip() for part in tables.split(",") if part.strip()]:
@@ -184,6 +231,7 @@ class ToolBox:
                             "Other columns that exist but are not documented: " + ", ".join(undocumented)
                         )
                 blocks.append("\n".join(lines))
+            self.steps.update(step, status="ok")
             return "\n\n".join(blocks) if blocks else "Name at least one table."
 
         return describe_table
@@ -196,11 +244,16 @@ class ToolBox:
             The instructions already list every definition in short form. Use this when you
             need the code list, the excluded codes or the notes behind one of them.
             """
+            step = self.steps.begin(
+                "lookup_definition", name, status="running", tool="lookup_definition", input={"name": name}
+            )
             self._announce("lookup_definition", name)
             try:
                 definition = self.layer.definition(name)
             except KeyError as exc:
+                self.steps.update(step, status="error", error=str(exc))
                 return str(exc)
+            self.steps.update(step, status="ok")
             return definition.render(self.as_of)
 
         return lookup_definition
@@ -209,29 +262,29 @@ class ToolBox:
         self, name: str, sql: str, parameters: dict[str, Any], compute: Callable[[tuple, tuple], AnalysisResult]
     ) -> str:
         """Run the SQL with the analysis cap, compute, and record the computed table."""
+        step = self._begin_query("analysis", name, {"sql": sql, **parameters}, sql, name)
         self._announce("sql", sql)
         cap = self.db.analysis_max_rows
         try:
             result = self.db.run_query(sql, max_rows=cap)
         except Exception as exc:
-            return self._fail(sql, f"{type(exc).__name__}: {exc}")
+            return self._fail(sql, f"{type(exc).__name__}: {exc}", step)
         if result.truncated:
             return self._fail(
                 sql,
                 f"AnalysisError: the query returned more than {cap:,} rows, so {name} would only see part of "
                 "the data. Filter in SQL, or return fewer rows per item.",
+                step,
             )
         try:
             computed = compute(result.columns, result.rows)
         except AnalysisError as exc:
-            return self._fail(sql, f"AnalysisError: {exc}")
+            return self._fail(sql, f"AnalysisError: {exc}", step)
 
-        number = self._next_number()
         info = AnalysisInfo(tool=name, parameters=parameters, source_rows=result.row_count, summary=computed.summary)
-        self.queries.append(
+        record = self._record(
             QueryRecord(
                 sql=result.sql,
-                number=number,
                 row_count=len(computed.rows),
                 elapsed_ms=result.elapsed_ms,
                 columns=computed.columns,
@@ -239,7 +292,9 @@ class ToolBox:
                 analysis=info,
             )
         )
+        number = record.number
         self._announce("analysis", info.describe())
+        self._finish_query(step, record, detail=info.describe())
         text = "\n\n".join(
             [
                 f"Query {number} | {info.describe()}",

@@ -31,6 +31,8 @@ export class ChartView {
   readonly chart = input.required<Chart>();
   /** Asks the answer to open the query the chart was drawn from. */
   readonly source = output<number>();
+  /** False when the answer shows no SQL panel to open, so the source is named but not a button. */
+  readonly linked = input(true);
 
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   protected readonly width = signal(DEFAULT_WIDTH);

@@ -130,6 +130,7 @@ export function userFixture(overrides: Partial<AuthUser> = {}): AuthUser {
     email_verified: true,
     default_model: null,
     default_effort: null,
+    show_caveats: true,
     ...overrides,
   };
 }

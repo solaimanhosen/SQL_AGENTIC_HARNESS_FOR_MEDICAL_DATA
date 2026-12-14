@@ -22,7 +22,11 @@ from .config import ENV_FILE, ConfigError, Settings, load_settings
 from .datasets import DATASETS, SYNTHEA, Dataset
 from .llm import build_chat_model
 from .mailer import MailError, load_mailer
-from .models import CATALOG
+from . import localserver
+from .models import CATALOG, find_model
+
+CLAUDE_MODELS = tuple(option for option in CATALOG if not option.self_hosted)
+LOCAL_MODELS = tuple(option for option in CATALOG if option.self_hosted)
 
 MIN_PYTHON = (3, 10)
 PING_PROMPT = "This is a connectivity check. Reply with exactly: OK"
@@ -82,7 +86,7 @@ def catalog_problems(listed: list[dict]) -> list[str]:
     """
     by_id = {item["id"]: item for item in listed}
     problems = []
-    for option in CATALOG:
+    for option in CLAUDE_MODELS:
         item = by_id.get(option.id)
         if item is None:
             problems.append(f"{option.id} is not offered to this API key")
@@ -109,13 +113,45 @@ def check_model_catalog() -> bool:
     if problems:
         _report("FAIL", "Models offered", "; ".join(problems))
         return False
-    _report("PASS", "Models offered", f"all {len(CATALOG)} available with every effort offered")
+    _report("PASS", "Models offered", f"all {len(CLAUDE_MODELS)} available with every effort offered")
     return True
+
+
+def check_local_models(settings: Settings, *, offline: bool, ping: bool) -> bool:
+    """The self-hosted models: the server holds each one, and with `ping` each one answers.
+
+    Off (no SQL_AGENT_LOCAL_MODEL_URL) is not a failure. No Anthropic key is involved.
+    """
+    if not settings.local_model_url:
+        _report("SKIP", "Self-hosted models", "off; set SQL_AGENT_LOCAL_MODEL_URL to offer them")
+        return True
+    if offline:
+        _report("SKIP", "Self-hosted models", f"{settings.local_model_url}, not contacted with --offline")
+        return True
+    ok = True
+    for option in LOCAL_MODELS:
+        try:
+            found = localserver.check(settings.local_model_url, option.id)
+        except localserver.LocalServerError as exc:
+            _report("FAIL", f"Self-hosted {option.id}", str(exc))
+            ok = False
+            continue
+        _report(
+            "PASS",
+            f"Self-hosted {option.id}",
+            f"Ollama {found['server_version']}, {found['parent_model'] or option.id}, "
+            f"{found['parameter_size']} {found['quantization']}".strip(),
+        )
+        if ping:
+            ok = check_live_call(settings, option.id) and ok
+    return ok
 
 
 def check_live_call(settings: Settings, model_id: str | None = None) -> bool:
     model_id = model_id or settings.model
     model = build_chat_model(settings, model=model_id)
+    option = find_model(model_id)
+    label = "Self-hosted call" if option is not None and option.self_hosted else "Claude call"
     try:
         reply = model.invoke(PING_PROMPT)
     except anthropic.AuthenticationError:
@@ -131,23 +167,27 @@ def check_live_call(settings: Settings, model_id: str | None = None) -> bool:
     except anthropic.APIStatusError as exc:
         detail = f"API error {exc.status_code}: {exc.message}"
     except anthropic.APIConnectionError:
-        detail = "could not reach the Anthropic API; check the network connection"
+        detail = (
+            f"could not reach the self-hosted server at {settings.local_model_url}"
+            if label == "Self-hosted call"
+            else "could not reach the Anthropic API; check the network connection"
+        )
     else:
         meta = reply.response_metadata
         usage = reply.usage_metadata or {}
         stop_reason = meta.get("stop_reason")
         served_by = meta.get("model_name") or meta.get("model") or model_id
         if stop_reason == "refusal":
-            _report("FAIL", "Claude call", f"{served_by} refused the connectivity prompt")
+            _report("FAIL", label, f"{served_by} refused the connectivity prompt")
             return False
         _report(
             "PASS",
-            "Claude call",
+            label,
             f"{served_by} replied {reply.text.strip()!r} "
             f"(stop: {stop_reason}, tokens in/out: {usage.get('input_tokens')}/{usage.get('output_tokens')})",
         )
         return True
-    _report("FAIL", "Claude call", detail)
+    _report("FAIL", label, detail)
     return False
 
 
@@ -204,10 +244,19 @@ def main(argv: list[str] | None = None) -> int:
         _report("SKIP", "Claude call", "--offline")
     elif key_ok:
         results.append(check_model_catalog())
-        for model_id in [option.id for option in CATALOG] if args.all_models else [settings.model]:
-            results.append(check_live_call(settings, model_id))
+        claude_default = settings.model if not find_model(settings.model).self_hosted else None
+        for model_id in [option.id for option in CLAUDE_MODELS] if args.all_models else [claude_default]:
+            if model_id:
+                results.append(check_live_call(settings, model_id))
     else:
         _report("SKIP", "Claude call", "no API key")
+    results.append(
+        check_local_models(
+            settings,
+            offline=args.offline,
+            ping=args.all_models or find_model(settings.model).self_hosted,
+        )
+    )
 
     results.append(check_email(offline=args.offline))
 

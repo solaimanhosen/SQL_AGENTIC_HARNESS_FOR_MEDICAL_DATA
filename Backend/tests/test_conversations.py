@@ -372,7 +372,7 @@ def test_a_file_from_v4_1_keeps_every_conversation_as_synthea(tmp_path):
     old.close()
 
     store = ConversationStore(path)
-    assert store.schema_version() == SCHEMA_VERSION == 7
+    assert store.schema_version() == SCHEMA_VERSION
     assert [summary.title for summary in store.list(owner="u1", dataset="synthea")] == ["Old 2", "Old 1"]
     assert all(summary.dataset == "synthea" for summary in store.list(owner="u1"))
     assert store.list(owner="u1", dataset="um") == []
@@ -452,3 +452,126 @@ def test_the_active_dataset_is_kept_in_the_file_and_falls_back_when_unknown(tmp_
         reopened.database.connection.execute("UPDATE app_settings SET value = 'gone' WHERE key = 'active_dataset'")
     assert ActiveDataset(reopened.database).get().id == "synthea"
     assert ActiveDataset(reopened.database, default="um").get().id == "um"
+
+
+def test_a_file_from_v4_2_gains_the_caveats_choice_with_nobody_having_chosen(tmp_path):
+    from sql_agent.accounts import AccountStore
+    from sql_agent.appdb import AppDatabase
+
+    path = tmp_path / "conversations.db"
+    old = sqlite3.connect(path)
+    old.executescript(SCHEMA)
+    for script in MIGRATIONS[:6]:  # versions 2 to 7, what v4.2.0 wrote
+        old.executescript(script)
+    old.execute("PRAGMA user_version = 7")
+    old.execute(
+        "INSERT INTO users (id, email, role, default_model, created_at) VALUES"
+        " ('u1', 'ann@example.org', 'user', 'claude-haiku-5-5', '2026-11-01T00:00:00+00:00'),"
+        " ('u2', 'bo@example.org', 'admin', NULL, '2026-11-01T00:00:00+00:00')"
+    )
+    old.execute(
+        "INSERT INTO conversations (id, owner, title, created_at, updated_at, turn_count, dataset)"
+        " VALUES (?, 'u1', 'Kept', '2026-11-01T00:00:00+00:00', '2026-11-02T00:00:00+00:00', 1, 'um')",
+        ("a" * 32,),
+    )
+    old.commit()
+    old.close()
+
+    database = AppDatabase(path)
+    assert database.schema_version() == SCHEMA_VERSION
+    accounts = AccountStore(database)
+    ann, bo = accounts.find_by_email("ann@example.org"), accounts.find_by_email("bo@example.org")
+    # Nobody has chosen, so the role decides, and everything else is as it was.
+    assert (ann.caveats_choice, ann.show_caveats, ann.default_model) == (None, False, "claude-haiku-5-5")
+    assert (bo.caveats_choice, bo.show_caveats) == (None, True)
+    store = ConversationStore(database=database)
+    assert [summary.title for summary in store.list(owner="u1", dataset="um")] == ["Kept"]
+    store.close()
+
+    assert AppDatabase(path).schema_version() == SCHEMA_VERSION, "opening again changes nothing"
+
+
+def test_a_file_from_before_usage_was_recorded_keeps_what_each_person_had_spent(tmp_path):
+    import json
+
+    from sql_agent.accounts import AccountStore
+    from sql_agent.appdb import AppDatabase
+    from sql_agent.usage import UsageStore
+    from datetime import datetime, timezone
+
+    path = tmp_path / "conversations.db"
+    old = sqlite3.connect(path)
+    old.executescript(SCHEMA)
+    for script in MIGRATIONS[:7]:  # versions 2 to 8, what the service wrote before usage limits
+        old.executescript(script)
+    old.execute("PRAGMA user_version = 8")
+    old.execute(
+        "INSERT INTO users (id, email, role, created_at, show_caveats) VALUES"
+        " ('u1', 'ann@example.org', 'user', '2026-11-01T00:00:00+00:00', 1)"
+    )
+    old.execute(
+        "INSERT INTO conversations (id, owner, title, created_at, updated_at, turn_count, dataset) VALUES"
+        " ('a', 'u1', 'Hers', '2026-11-01T00:00:00+00:00', '2026-12-02T00:00:00+00:00', 2, 'um'),"
+        " ('b', NULL, 'From before accounts', '2026-10-01T00:00:00+00:00', '2026-10-01T00:00:00+00:00', 1, 'synthea')"
+    )
+    turns = [
+        ("a", 1, "2026-11-20T10:00:00+00:00", 20_000, 1_000, {"model": "claude-opus-5"}),
+        ("a", 2, "2026-12-02T10:00:00+00:00", 26_000, 1_200, {"model": "claude-haiku-5-5"}),
+        ("b", 1, "2026-10-01T10:00:00+00:00", 18_000, 900, {"model": "a-model-since-withdrawn"}),
+    ]
+    for conversation, turn, created, input_tokens, output_tokens, answer in turns:
+        old.execute(
+            "INSERT INTO turns (conversation_id, turn, question, answer_json, steps_json, context_answer,"
+            " context_sql_json, created_at, input_tokens, output_tokens) VALUES (?, ?, 'q', ?, '[]', '', '[]', ?, ?, ?)",
+            (conversation, turn, json.dumps(answer), created, input_tokens, output_tokens),
+        )
+    old.commit()
+    old.close()
+
+    database = AppDatabase(path)
+    assert database.schema_version() == SCHEMA_VERSION == 9
+    rows = database.connection.execute(
+        "SELECT created_at, user_id, conversation_id, turn, dataset, model, call_index, input_tokens, output_tokens,"
+        " cost_usd, outcome FROM usage_events ORDER BY created_at"
+    ).fetchall()
+    assert [tuple(row)[:9] for row in rows] == [
+        ("2026-10-01T10:00:00+00:00", None, "b", 1, "synthea", "a-model-since-withdrawn", 0, 18_000, 900),
+        ("2026-11-20T10:00:00+00:00", "u1", "a", 1, "um", "claude-opus-5", 0, 20_000, 1_000),
+        ("2026-12-02T10:00:00+00:00", "u1", "a", 2, "um", "claude-haiku-5-5", 0, 26_000, 1_200),
+    ]
+    # Priced at the table as it stands; a model no longer in it is counted at no cost.
+    assert [row["cost_usd"] for row in rows] == [0.0, pytest.approx(0.125), pytest.approx(0.0032)]
+    assert {row["outcome"] for row in rows} == {"answered"}
+
+    # Nobody's period starts again from nothing, and what else the file held is as it was.
+    usage = UsageStore(database)
+    december = usage.spent("u1", since=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert (december.tokens, december.questions) == (27_200, 1)
+    ann = AccountStore(database).find_by_email("ann@example.org")
+    assert (ann.limit, ann.show_caveats) == (None, True)
+    store = ConversationStore(database=database)
+    assert [summary.title for summary in store.list(owner="u1", dataset="um")] == ["Hers"]
+    store.close()
+
+    reopened = AppDatabase(path)
+    assert reopened.schema_version() == SCHEMA_VERSION, "opening again changes nothing"
+    assert reopened.connection.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0] == 3
+
+
+def test_a_step_that_fails_part_way_leaves_the_file_at_the_last_good_version(tmp_path, monkeypatch):
+    from sql_agent import appdb
+
+    path = tmp_path / "conversations.db"
+    appdb.AppDatabase(path).close()
+
+    def breaks(db):
+        db.execute("CREATE TABLE half_made (x)")
+        raise sqlite3.OperationalError("the disk is full")
+
+    monkeypatch.setattr(appdb, "MIGRATIONS", (*appdb.MIGRATIONS, breaks))
+    monkeypatch.setattr(appdb, "SCHEMA_VERSION", appdb.SCHEMA_VERSION + 1)
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+        appdb.AppDatabase(path)
+    check = sqlite3.connect(path)
+    assert check.execute("PRAGMA user_version").fetchone()[0] == appdb.SCHEMA_VERSION - 1
+    assert check.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'half_made'").fetchone()[0] == 0
